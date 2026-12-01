@@ -682,6 +682,14 @@ fn stream_words(attempt: u32) -> String {
     )
 }
 
+fn stream_words_sealed(attempt: u32) -> String {
+    format!(
+        "stream runtime_a --stage proj_a.p1.{attempt} --seal-telegram --agent-key {} --person-key {}",
+        key(AGENT_KEY).to_hex(),
+        key(PERSON_KEY).to_hex()
+    )
+}
+
 fn stage_command(attempt: u32) -> Value {
     json!({"id": format!("{OLD}:{attempt}:stop_and_stage"), "old": OLD, "attempt": attempt, "kind": "stop_and_stage", "phase": "p1", "stage": format!("{OLD}.p1.{attempt}")})
 }
@@ -834,9 +842,9 @@ fn a_yes_hands_off_the_old_agents_secrets_once_it_is_stopped() {
         world.log("host.log"),
         [
             "secrets runtime_a telegram_bot_token,openrouter_key,nostr_nsec".to_string(),
-            stream_words(1)
+            stream_words_sealed(1)
         ],
-        "read after the stop, before the stage"
+        "read after the stop, before the stage; telegram sealed once handed off"
     );
     let platform = world.fake.platform();
     let [(handoff, reports, parts)] = platform.handoffs.as_slice() else {
@@ -882,11 +890,19 @@ fn secrets_that_cannot_be_read_or_are_refused_never_hold_up_the_stage() {
     world.fake.tell(OLD, "asked", 1, secrets_command(1));
     assert_eq!(world.work()[0].outcome, "staged");
     assert!(world.fake.platform().handoffs.is_empty());
+    assert!(
+        world.log("host.log").iter().all(|l| !l.contains("--seal-telegram")),
+        "telegram not sealed when secrets read failed"
+    );
     // finite.chat refuses the hand-off (400): the stage goes on
     let world = World::new();
     world.fake.platform().refuse_handoff = Some(400);
     world.fake.tell(OLD, "asked", 1, secrets_command(1));
     assert_eq!(world.work()[0].outcome, "staged");
+    assert!(
+        world.log("host.log").iter().all(|l| !l.contains("--seal-telegram")),
+        "telegram not sealed when hand-off was refused"
+    );
     assert_eq!(
         world.fake.kinds().last().map(String::as_str),
         Some("staged")

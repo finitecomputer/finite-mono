@@ -303,10 +303,10 @@ impl<'a> Mover<'a> {
             .stop(&binding)
             .map_err(|error| Stop::Failed("stop", error.to_string()))?;
         self.report(command, Report::of(&command.id, 0, "stopped"))?;
-        self.hand_off(command, &binding)?;
+        let seal_telegram = self.hand_off(command, &binding)?;
         let stream = self
             .hosts
-            .stream(&binding, &target.stage_id(), &overrides)
+            .stream(&binding, &target.stage_id(), &overrides, seal_telegram)
             .map_err(|error| Stop::Failed("stream", error.to_string()))?;
         let mut last = Instant::now();
         let mut progress = |bytes: u64, files: u64| {
@@ -356,9 +356,11 @@ impl<'a> Mover<'a> {
     /// secrets stay in the old agent's backup. A command no longer current
     /// stops quietly; a finite.chat that could not be reached, or answered
     /// 5xx, leaves the command for the next run, which hands them off again.
-    fn hand_off(&self, command: &Command, binding: &Binding) -> Result<(), Stop> {
+    /// Returns whether `telegram_bot_token` was handed off to Vault so the
+    /// stage can seal Telegram off on the old agent (FIN-484).
+    fn hand_off(&self, command: &Command, binding: &Binding) -> Result<bool, Stop> {
         if command.secrets.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let items = match self.hosts.secrets(binding, &command.secrets) {
             Ok(items) => items,
@@ -367,14 +369,17 @@ impl<'a> Mover<'a> {
                     "finite-mover: {}: its secrets were not read, so none were handed off: {error}",
                     command.id
                 );
-                return Ok(());
+                return Ok(false);
             }
         };
         if items.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
+        let has_telegram = items
+            .iter()
+            .any(|item| item.kind == crate::contract::SecretKind::TelegramBotToken);
         match self.platform.hand_off(&command.old, &command.id, &items) {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(has_telegram),
             Err(
                 error @ SinkError::Refused {
                     status: 400..=499, ..
@@ -384,7 +389,7 @@ impl<'a> Mover<'a> {
                     "finite-mover: {}: its secrets were not handed off: {error}",
                     command.id
                 );
-                Ok(())
+                Ok(false)
             }
             Err(error) => Err(Stop::from(error)),
         }

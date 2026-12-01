@@ -182,6 +182,7 @@ impl HostCommands {
         binding: &Binding,
         stage: &str,
         overrides: &[String],
+        seal_telegram: bool,
     ) -> Result<HostStream, HostError> {
         let mut words = vec![
             "stream".to_string(),
@@ -189,6 +190,9 @@ impl HostCommands {
             "--stage".to_string(),
             stage.to_string(),
         ];
+        if seal_telegram {
+            words.push("--seal-telegram".to_string());
+        }
         words.extend(owner_keys(binding));
         words.extend(overrides.iter().cloned());
         let mut watched = Watched::spawn(
