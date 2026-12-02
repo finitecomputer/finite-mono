@@ -154,8 +154,17 @@ pub enum Why {
     /// finitechat-core/src/lib.rs:9220-9225). Hermes' `state.db` names its
     /// path in the chat it came in; the importer files it beside that chat.
     /// It is the person's file, so it is `work`: one holding a credential
-    /// is left, never redacted.
+    /// is left, never redacted. The client keeps a name with its dots
+    /// trimmed (`sanitized_attachment_filename`, finitechat-core/src/lib.rs:
+    /// 11144-11165), so one that is a secret's name with its leading dot
+    /// back (`env`) is a secret's.
     ChatAttachment,
+    /// A chat client's file it never finished writing, in the attachment
+    /// store: `.<name>.tmp` (finitechat-core/src/lib.rs:9197-9201) or
+    /// `<name>.tmp`, its extension replaced (finitechat-cli/src/hermes.rs:
+    /// 2703). Its name may hide what it holds (`.client.p12.tmp`), so it
+    /// stays, named.
+    PartialWrite,
     /// The runtime: everything that is neither history, work nor cache.
     Runtime,
     /// A path the operator's overrides leave ([`crate::overrides`]).
@@ -402,6 +411,13 @@ fn secret_rule(parts: &[&[u8]]) -> Option<Verdict> {
     if secret_name(name) {
         return secret(Why::CredentialName, len);
     }
+    if len > 2
+        && parts[0] == b"agent"
+        && parts[1] == b"attachments"
+        && secret_name(&[&b"."[..], *name].concat())
+    {
+        return secret(Why::CredentialName, len);
+    }
     None
 }
 
@@ -464,6 +480,9 @@ fn allow_list(parts: &[&[u8]]) -> Verdict {
         return runtime(1);
     }
     if at(1, "attachments") && len > 2 {
+        if parts[len - 1].ends_with(b".tmp") {
+            return verdict(Class::Runtime, Why::PartialWrite, len);
+        }
         return verdict(Class::Work, Why::ChatAttachment, 2);
     }
     if at(1, "hermes-home") && len > 2 {

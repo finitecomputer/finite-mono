@@ -83,6 +83,8 @@ pub const SECRET_FILES: &[&str] = &[
     "workspace/.aws/credentials",
     "agent/agentd/status.json",
     "workspace/bots/pairing/telegram-approved.json",
+    // a `.env` sent in chat, as the chat client keeps it: its dot trimmed
+    "agent/attachments/0b5f8f0c2c4c9e59ba1d0b4fd6b0f0ee5e8c2ab3cdb1c9b5f4d7a2b1c6e3f4a5/env",
 ];
 
 /// Work text whose contents hold a credential shape: secret by content,
@@ -162,6 +164,9 @@ pub const STAGED: &[(&str, &str)] = &[
     ),
 ];
 
+/// A write the chat client never finished, in its store: left, named.
+pub const PARTIAL_WRITE: &str = "agent/attachments/fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9/.client.p12.tmp";
+
 pub fn build() -> Fixture {
     let dir = tempfile::Builder::new()
         .prefix("mover-host-")
@@ -223,6 +228,10 @@ pub fn build() -> Fixture {
             manifest_json(folder, *manifest).as_bytes(),
         );
     }
+    write(
+        PARTIAL_WRITE,
+        format!("{MARKER}-partial-write\n").as_bytes(),
+    );
     // Cache and runtime.
     write(
         "workspace/app/node_modules/pkg/index.js",

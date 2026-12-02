@@ -189,6 +189,7 @@ fn stream_stages_exactly_its_summary_and_sizes_estimates_it() {
             "agent/attachments/7d1a54127b222502f5b79b5fb0803061152a44f92b37e23c6527baf665d4da9a/bot-notes.txt",
             "token-in-text",
         ),
+        (fixture::PARTIAL_WRITE, "partial-write"),
         ("workspace/app/node_modules", "cache-dir"),
         ("workspace/app/dist", "build-output"),
         ("workspace/.config", "hidden-folder"),

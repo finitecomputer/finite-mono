@@ -95,6 +95,7 @@ WHYS = (
     "earlier-export",
     "site",
     "chat-attachment",
+    "partial-write",
     "runtime",
 )
 
@@ -241,6 +242,9 @@ def secret_rule(parts):
         return Verdict("secret", "google-credentials", length)
     if secret_name(name):
         return Verdict("secret", "credential-name", length)
+    # The chat client keeps a name with its dots trimmed: `.env` as `env`.
+    if length > 2 and parts[0] == b"agent" and parts[1] == b"attachments" and secret_name(b"." + name):
+        return Verdict("secret", "credential-name", length)
     return None
 
 
@@ -267,6 +271,9 @@ def allow_list(parts):
     # The chat client's store of files people and their agent sent each
     # other (FIN-789): the person's own files, so `work`.
     if at(1, b"attachments") and length > 2:
+        # A write the client never finished: its name may hide what it is.
+        if parts[-1].endswith(b".tmp"):
+            return Verdict("runtime", "partial-write", length)
         return Verdict("work", "chat-attachment", 2)
     if at(1, b"hermes-home") and length > 2:
         name = parts[2]

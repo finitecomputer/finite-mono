@@ -215,7 +215,7 @@ fn work_is_the_workspace_less_caches() {
 #[test]
 fn the_chat_attachment_store_is_work() {
     let sha = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
-    for name in ["report.docx", "voice_note.ogg", ".report.docx.tmp", "a.b"] {
+    for name in ["report.docx", "voice_note.ogg", "a.b", "tmp.pdf"] {
         let path = format!("agent/attachments/{sha}/{name}");
         assert_eq!(of(&path), (Class::Work, Why::ChatAttachment), "{path}");
         assert_eq!(depth(&path), 2, "{path}");
@@ -228,6 +228,10 @@ fn the_chat_attachment_store_is_work() {
         (".env", Why::CredentialName),
         ("server.key", Why::CredentialName),
         ("google_token.json", Why::GoogleCredentials),
+        // as the client keeps `.env`, `.npmrc`, `.env.local`: dots trimmed
+        ("env", Why::CredentialName),
+        ("npmrc", Why::CredentialName),
+        ("env.local", Why::CredentialName),
     ] {
         let path = format!("agent/attachments/{sha}/{name}");
         assert_eq!(of(&path), (Class::Secret, why), "{path}");
@@ -240,6 +244,14 @@ fn the_chat_attachment_store_is_work() {
         of(&format!("agent/attachments/{sha}/node_modules/x.js")),
         (Class::Cache, Why::CacheDir)
     );
+    // a write the client never finished: its name may hide what it is
+    for name in [".client.p12.tmp", "client.tmp", ".report.docx.tmp"] {
+        let path = format!("agent/attachments/{sha}/{name}");
+        assert_eq!(of(&path), (Class::Runtime, Why::PartialWrite), "{path}");
+        assert_eq!(depth(&path), 4, "{path}");
+    }
+    // a name with its dot back is a secret's only in the store
+    assert_eq!(of("workspace/notes/env"), (Class::Work, Why::Workspace));
     assert_eq!(of("agent/attachments"), (Class::Runtime, Why::Runtime));
     assert_eq!(of("agent/attachments.json"), (Class::Runtime, Why::Runtime));
 }
