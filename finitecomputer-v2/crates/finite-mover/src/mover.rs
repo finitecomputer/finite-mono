@@ -25,13 +25,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::brain_access::{BrainAccess, NoBrainAccess};
 use crate::contract::{Command, CommandKind, Report, Reported, RosterTaken, short};
 use crate::core_cli::CoreCli;
 use crate::fleet::{Binding, Fleet, FleetError};
 use crate::hosts::HostCommands;
 use crate::migrations::MigrationsClient;
 use crate::sink::SinkError;
-use crate::stage::{PART_BYTES, StageError, StageTarget, upload_stage_with_progress};
+use crate::stage::{PART_BYTES, StageError, StageTarget, upload_stage_with_brain_access};
 
 /// How often a stage in progress says so (fragment holds one silent for 30
 /// minutes).
@@ -147,11 +148,15 @@ impl From<SinkError> for Stop {
     }
 }
 
+static NO_BRAIN_ACCESS: NoBrainAccess = NoBrainAccess;
+
 pub struct Mover<'a> {
     pub platform: &'a MigrationsClient,
     pub fleet: &'a dyn Fleet,
     pub core: &'a CoreCli,
     pub hosts: &'a HostCommands,
+    /// Optional organization Brain restricted-folder reader (FIN-902).
+    pub brain_access: &'a dyn BrainAccess,
     /// The mover's own folder: the uploader's per-agent locks, and the
     /// last `seq` given.
     pub locks: &'a Path,
@@ -174,11 +179,17 @@ impl<'a> Mover<'a> {
             fleet,
             core,
             hosts,
+            brain_access: &NO_BRAIN_ACCESS,
             locks,
             part_bytes: PART_BYTES,
             progress_every: PROGRESS_EVERY,
             seq: SeqClock::kept_in(locks.join("seq")),
         }
+    }
+
+    pub fn with_brain_access(mut self, brain_access: &'a dyn BrainAccess) -> Self {
+        self.brain_access = brain_access;
+        self
     }
 
     /// Push the whole roster, as Core has it now.
@@ -324,13 +335,15 @@ impl<'a> Mover<'a> {
                 },
             );
         };
-        let (manifest, completed) = upload_stage_with_progress(
+        let (manifest, completed) = upload_stage_with_brain_access(
             self.platform,
             &target,
             stream,
             self.part_bytes,
             self.locks,
             &mut progress,
+            self.brain_access,
+            &|uids| self.fleet.user_emails(uids).map_err(|e| e.to_string()),
         )
         .map_err(|error| match error {
             StageError::Sink(sink) => Stop::from(sink),

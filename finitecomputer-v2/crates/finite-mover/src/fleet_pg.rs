@@ -241,4 +241,21 @@ impl Fleet for PgFleet {
             Some(binding)
         }))
     }
+
+    fn user_emails(&self, user_ids: &[String]) -> Result<BTreeMap<String, String>, FleetError> {
+        if user_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let rows = self.query(
+            "SELECT id, normalized_email FROM users WHERE id = ANY($1) AND normalized_email IS NOT NULL",
+            &[&user_ids],
+        )?;
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let id: String = row.get("id");
+            let email: String = row.get("normalized_email");
+            out.insert(id, email);
+        }
+        Ok(out)
+    }
 }
