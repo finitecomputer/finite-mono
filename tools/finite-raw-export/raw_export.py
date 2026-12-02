@@ -94,6 +94,7 @@ WHYS = (
     "hidden-folder",
     "earlier-export",
     "site",
+    "chat-attachment",
     "runtime",
 )
 
@@ -263,6 +264,10 @@ def allow_list(parts):
         return Verdict("work", "site", 1)
     if not at(0, b"agent"):
         return runtime(1)
+    # The chat client's store of files people and their agent sent each
+    # other (FIN-789): the person's own files, so `work`.
+    if at(1, b"attachments") and length > 2:
+        return Verdict("work", "chat-attachment", 2)
     if at(1, b"hermes-home") and length > 2:
         name = parts[2]
         if length == 3:

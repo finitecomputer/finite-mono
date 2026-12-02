@@ -15,9 +15,10 @@
 //! 3. Links, sockets and devices, and names a zip can't carry: `runtime`.
 //! 4. `history`: the allow-listed parts of the Hermes home.
 //! 5. `work`: the workspace, but its hidden folders and earlier exports;
-//!    and `sites/<slug>/`, the agent's own sites, cloned beside the tree.
-//!    Every brain working tree in it comes, whoever owns the brain, less
-//!    its `.finitebrain/` (a cache directory).
+//!    `sites/<slug>/`, the agent's own sites, cloned beside the tree; and
+//!    `agent/attachments/`, the files people and their agent sent each
+//!    other in Finite Chat (FIN-789). Every brain working tree in it comes,
+//!    whoever owns the brain, less its `.finitebrain/` (a cache directory).
 //! 6. Everything else: `runtime`.
 //!
 //! `config` is never a source path: it is the allow-listed copy that
@@ -147,6 +148,14 @@ pub enum Why {
     /// `sites/<slug>/`: a site the agent owns, cloned from Finite Sites
     /// beside the tree (the mover, and export.py's `clone_site`).
     Site,
+    /// `agent/attachments/<plaintext sha256>/<name>`: each file a person
+    /// sent their agent in Finite Chat, or it sent them, as the chat client
+    /// saved it for Hermes (finitechat-cli/src/hermes.rs:2755-2760,
+    /// finitechat-core/src/lib.rs:9220-9225). Hermes' `state.db` names its
+    /// path in the chat it came in; the importer files it beside that chat.
+    /// It is the person's file, so it is `work`: one holding a credential
+    /// is left, never redacted.
+    ChatAttachment,
     /// The runtime: everything that is neither history, work nor cache.
     Runtime,
     /// A path the operator's overrides leave ([`crate::overrides`]).
@@ -453,6 +462,9 @@ fn allow_list(parts: &[&[u8]]) -> Verdict {
     }
     if !at(0, "agent") {
         return runtime(1);
+    }
+    if at(1, "attachments") && len > 2 {
+        return verdict(Class::Work, Why::ChatAttachment, 2);
     }
     if at(1, "hermes-home") && len > 2 {
         let name = parts[2];

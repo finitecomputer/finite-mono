@@ -93,6 +93,11 @@ pub const SECRET_TEXT: &[(&str, &str)] = &[
         "my github token ghp_abcdefghij0123456789",
     ),
     ("workspace/bot.txt", TELEGRAM_TOKEN),
+    // A chat attachment is the person's file: left, never redacted.
+    (
+        "agent/attachments/7d1a54127b222502f5b79b5fb0803061152a44f92b37e23c6527baf665d4da9a/bot-notes.txt",
+        TELEGRAM_TOKEN,
+    ),
 ];
 
 /// History text holding a credential shape: staged with it redacted, as
@@ -145,6 +150,16 @@ pub const STAGED: &[(&str, &str)] = &[
     ("workspace/finitebrain/broken/page.md", "work"),
     ("workspace/app/package.json", "work"),
     ("workspace/notes/build/outline.md", "work"),
+    // The chat attachment store (FIN-789): a file the person sent, and one
+    // the agent sent, each at its plaintext's SHA-256.
+    (
+        "agent/attachments/2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae/report.docx",
+        "work",
+    ),
+    (
+        "agent/attachments/fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9/photo.jpg",
+        "work",
+    ),
 ];
 
 pub fn build() -> Fixture {
