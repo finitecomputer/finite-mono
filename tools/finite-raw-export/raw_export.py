@@ -93,6 +93,7 @@ WHYS = (
     "workspace",
     "hidden-folder",
     "earlier-export",
+    "archive",
     "site",
     "runtime",
 )
@@ -118,6 +119,10 @@ SECRET_NAMES = {
     b".htpasswd", b"_netrc",
 }  # fmt: skip
 SECRET_SUFFIXES = (b".pem", b".key", b".p12", b".pfx", b".keystore", b".env")
+ARCHIVE_SUFFIXES = (
+    b".zip", b".tar", b".gz", b".tgz", b".bz2", b".xz", b".zst", b".7z", b".rar", b".dmg", b".iso",
+    b".img", b".pkg", b".deb", b".rpm", b".apk", b".ipa", b".msi", b".jar", b".war", b".whl",
+)  # fmt: skip
 SECRET_DIRS = {b".ssh", b".gnupg", b".aws"}
 GOOGLE_NAMES = {b"google_token.json", b"google_client_secret.json", b"google_oauth_pending.json"}
 HISTORY_FILES = {b"SOUL.md"}
@@ -161,6 +166,11 @@ def service_account(lower):
     if rest[:1] in (b"-", b"_"):
         rest = rest[1:]
     return rest.startswith(b"account")
+
+
+def archive_name(name):
+    """Archives and installers left out of the workspace (export.py ARCHIVES; FIN-487)."""
+    return name.lower().endswith(ARCHIVE_SUFFIXES)
 
 
 def carried_name(part):
@@ -258,6 +268,8 @@ def allow_list(parts):
         for index, part in enumerate(parts[1:-1]):
             if part.startswith(b"."):
                 return Verdict("runtime", "hidden-folder", index + 2)
+        if archive_name(parts[-1]):
+            return Verdict("runtime", "archive", length)
         return Verdict("work", "workspace", 1)
     if at(0, b"sites") and length > 2:
         return Verdict("work", "site", 1)

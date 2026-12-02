@@ -189,6 +189,7 @@ fn stream_stages_exactly_its_summary_and_sizes_estimates_it() {
         ("workspace/app/dist", "build-output"),
         ("workspace/.config", "hidden-folder"),
         ("workspace/finite-export", "earlier-export"),
+        ("workspace/project-backup.zip", "archive"),
         ("agent/agentd", "agentd"),
         ("workspace/finitebrain/brain-org/.finitebrain", "cache-dir"),
         ("workspace/finitebrain/broken/.finitebrain", "cache-dir"),

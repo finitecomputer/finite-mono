@@ -14,9 +14,9 @@
 //!    build folder beside the project file that builds it.
 //! 3. Links, sockets and devices, and names a zip can't carry: `runtime`.
 //! 4. `history`: the allow-listed parts of the Hermes home.
-//! 5. `work`: the workspace, but its hidden folders and earlier exports;
-//!    and `sites/<slug>/`, the agent's own sites, cloned beside the tree.
-//!    Every brain working tree in it comes, whoever owns the brain, less
+//! 5. `work`: the workspace, but its hidden folders, earlier exports and
+//!    archives; and `sites/<slug>/`, the agent's own sites, cloned beside the
+//!    tree. Every brain working tree in it comes, whoever owns the brain, less
 //!    its `.finitebrain/` (a cache directory).
 //! 6. Everything else: `runtime`.
 //!
@@ -144,6 +144,9 @@ pub enum Why {
     HiddenFolder,
     /// `workspace/finite-export/`: earlier exports (export.py:2247).
     EarlierExport,
+    /// An archive or installer in the workspace whose contents the text
+    /// credential scan cannot inspect (`ARCHIVES`, export.py:188-191; FIN-487).
+    Archive,
     /// `sites/<slug>/`: a site the agent owns, cloned from Finite Sites
     /// beside the tree (the mover, and export.py's `clone_site`).
     Site,
@@ -271,6 +274,15 @@ const SECRET_NAMES: [&str; 28] = [
 
 /// `SECRET_SUFFIXES` (export.py:222).
 const SECRET_SUFFIXES: [&str; 6] = [".pem", ".key", ".p12", ".pfx", ".keystore", ".env"];
+
+/// Archives and installers whose contents the text credential scan cannot
+/// inspect (`ARCHIVES`, export.py:188-191; FIN-487). Left out of the
+/// workspace with reason `archive` so a backup zip holding a `.env` never
+/// travels unchecked.
+const ARCHIVE_SUFFIXES: [&str; 21] = [
+    ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".7z", ".rar", ".dmg", ".iso", ".img",
+    ".pkg", ".deb", ".rpm", ".apk", ".ipa", ".msi", ".jar", ".war", ".whl",
+];
 
 /// Directories that hold credentials, by name, anywhere.
 const SECRET_DIRS: [&str; 3] = [".ssh", ".gnupg", ".aws"];
@@ -446,6 +458,9 @@ fn allow_list(parts: &[&[u8]]) -> Verdict {
         {
             return verdict(Class::Runtime, Why::HiddenFolder, index + 2);
         }
+        if archive_name(parts[len - 1]) {
+            return verdict(Class::Runtime, Why::Archive, len);
+        }
         return verdict(Class::Work, Why::Workspace, 1);
     }
     if at(0, "sites") && len > 2 {
@@ -482,6 +497,15 @@ fn allow_list(parts: &[&[u8]]) -> Verdict {
         return runtime(4);
     }
     runtime(2)
+}
+
+/// Whether `name` is an archive or installer the text credential scan cannot
+/// inspect (`ARCHIVE_SUFFIXES`), ignoring ASCII case.
+pub fn archive_name(name: &[u8]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ARCHIVE_SUFFIXES
+        .iter()
+        .any(|suffix| lower.ends_with(suffix.as_bytes()))
 }
 
 /// A history database or one of its SQLite sidecars: a database copied

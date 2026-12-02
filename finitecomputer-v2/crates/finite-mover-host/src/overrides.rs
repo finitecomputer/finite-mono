@@ -92,7 +92,12 @@ impl Overrides {
 fn carriable(why: Why) -> bool {
     matches!(
         why,
-        Why::Runtime | Why::HiddenFolder | Why::EarlierExport | Why::CacheDir | Why::BuildOutput
+        Why::Runtime
+            | Why::HiddenFolder
+            | Why::EarlierExport
+            | Why::Archive
+            | Why::CacheDir
+            | Why::BuildOutput
     )
 }
 
@@ -240,6 +245,15 @@ mod tests {
             Why::NotAFile,
             "nor under a carried build folder"
         );
+        // An operator may explicitly carry a workspace archive they inspected (FIN-487).
+        let archive: Vec<&[u8]> = vec![b"workspace", b"project-backup.zip"];
+        let carry_archive = overrides(&[(Override::Carry, "workspace/project-backup.zip")]);
+        let verdict = carry_archive.apply(
+            &archive,
+            EntryKind::File,
+            classify(&archive, EntryKind::File, None),
+        );
+        assert_eq!((verdict.class, verdict.why), (Class::Work, Why::Workspace));
     }
 
     #[test]
