@@ -1,0 +1,58 @@
+name: Guest tunnel block checks
+
+# FIN-979's two-VM NixOS test: a Runner with the guest tunnel block beside an
+# "internet" VM. Advisory: CI gate does not require it, and it runs only when
+# the block, its probe, its test or this file change, or on dispatch.
+
+on:
+  pull_request:
+    paths:
+      - 'infra/nixos/modules/guest-tunnel-block.nix'
+      - 'infra/nixos/tests/guest-tunnel-block.nix'
+      - 'infra/scripts/block-guest-tunnels'
+      - 'infra/scripts/mitigate-cve-2026-98432'
+      - 'scripts/finite_status_guest_tunnels.py'
+      - 'scripts/finite_status_tcp_security.py'
+      - '.github/workflows/guest-tunnel-block-checks.yml'
+  workflow_dispatch:
+    inputs:
+      rev:
+        description: "Exact finite-mono commit to check"
+        required: true
+        type: string
+
+concurrency:
+  group: guest-tunnel-block-checks-${{ inputs.rev || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Skip nix-installer-action's check-in, which fails on a 1s timeout; see ci.yml.
+  IDS_LOOKUP: _detsys_ids._tcp.invalid.
+  CACHIX_CACHE_NAME: finite
+  NIX_CONFIG: |
+    access-tokens = github.com=${{ github.token }}
+
+jobs:
+  vm-test:
+    name: Guest tunnel block VM test
+    # GitHub's ubuntu-24.04 runner exposes /dev/kvm (as lat5's storage check uses).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.rev || github.sha }}
+      - name: Require hardware virtualization
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - uses: DeterminateSystems/nix-installer-action@v16
+      - uses: cachix/cachix-action@v17
+        with:
+          name: ${{ env.CACHIX_CACHE_NAME }}
+          skipPush: true
+      - name: checks.x86_64-linux.guest-tunnel-block
+        run: nix build --option builders '' --print-build-logs .#checks.x86_64-linux.guest-tunnel-block

@@ -104,6 +104,8 @@ FINITE_STATUS_PATHS = {
     "scripts/finite_status_brain_protocol.py",
     "scripts/finite_status_tcp_security.py",
     "infra/scripts/mitigate-cve-2026-98432",
+    "scripts/finite_status_guest_tunnels.py",
+    "infra/scripts/block-guest-tunnels",
     "scripts/check_finite_status_contract.py",
     "scripts/tests/test_finite_status.py",
     "scripts/tests/test_finite_status_brain_roster.py",
@@ -112,6 +114,8 @@ FINITE_STATUS_PATHS = {
     "scripts/tests/test_finite_status_brain_protocol.py",
     "scripts/tests/test_finite_status_tcp_security.py",
     "scripts/tests/test_tcp_ip_options_guard.py",
+    "scripts/tests/test_finite_status_guest_tunnels.py",
+    "scripts/tests/test_block_guest_tunnels.py",
     "scripts/tests/fixtures/finite_status_aug1.json",
 }
 

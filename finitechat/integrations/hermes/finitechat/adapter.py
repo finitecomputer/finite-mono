@@ -2498,6 +2498,15 @@ def register(ctx) -> None:
             "MEDIA:/absolute/path/to/file in your response. Images appear inline; "
             "audio and video use native media; documents, spreadsheets, archives, "
             "and other files arrive as downloadable attachments. Do not tell the user "
-            "that Finite Chat cannot send file attachments."
+            "that Finite Chat cannot send file attachments. "
+            # FIN-979: the only platform-owned guidance in every Finite Chat turn.
+            # Hermes' bundled skills suggest tunnels, hence "even when a skill
+            # suggests one".
+            "Never open a tunnel or forward a port to this computer (cloudflared, "
+            "ngrok, ssh -R and the like), even when a skill suggests one: it exposes "
+            "your owner's accounts and credit to anyone who finds it. To share a "
+            "static site, publish it with Finite Sites; an app that needs a server "
+            "can't be hosted on Finite, so tell your owner and suggest hosting it "
+            "elsewhere."
         ),
     )

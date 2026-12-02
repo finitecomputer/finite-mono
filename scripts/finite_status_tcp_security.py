@@ -18,7 +18,7 @@ UNIT = "finite-cve-2026-98432.service"
 PERSISTENT_UNIT_DIRS = ("/etc/systemd/system.control", "/etc/systemd/system")
 
 
-def persistent_boot(unit: dict[str, str], root: Path) -> dict:
+def persistent_boot(unit: dict[str, str], root: Path, name: str = UNIT) -> dict:
     """Verify the loaded unit and a matching boot link survive loss of /run."""
     evidence = {"unit_persistent": False, "persistent_boot_link": None}
 
@@ -47,7 +47,7 @@ def persistent_boot(unit: dict[str, str], root: Path) -> dict:
         return evidence
     for directory in PERSISTENT_UNIT_DIRS:
         try:
-            logical = f"{directory}/{UNIT}"
+            logical = f"{directory}/{name}"
             candidate = root / logical.lstrip("/")
             if candidate.exists() or candidate.is_symlink():
                 evidence["unit_persistent"] = persistent_path(logical) == active
@@ -59,7 +59,7 @@ def persistent_boot(unit: dict[str, str], root: Path) -> dict:
     if not evidence["unit_persistent"]:
         return evidence
     for directory in PERSISTENT_UNIT_DIRS:
-        link = f"{directory}/multi-user.target.wants/{UNIT}"
+        link = f"{directory}/multi-user.target.wants/{name}"
         try:
             candidate = root / link.lstrip("/")
             if candidate.exists() or candidate.is_symlink():

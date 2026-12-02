@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# FIN-979: Kata guests may not put their computer on the internet through a
+# Cloudflare tunnel. cloudflared reaches Cloudflare's edge only on port 7844
+# (TCP for HTTP/2, UDP for QUIC), for named and quick (trycloudflare.com)
+# tunnels alike, and nothing of ours uses that port.
+#
+# The rules sit in raw PREROUTING, before conntrack, so they also end tunnels
+# that are already connected. They are appended, never inserted: the
+# CVE-2026-98432 barrier must stay the first rule (finite-status
+# --tcp-security). Runbook: infra/runbooks/guest-tunnel-block.md.
+set -euo pipefail
+
+# Live guests sit on nerdctl's default bridge. finite0 is the network
+# kata-host-runtime.nix declares but the Runner doesn't select (FIN-990);
+# covering it keeps the block if guests move there. Neither bridge gives
+# guests IPv6.
+for_each_rule() {
+  local bridge protocol
+  for bridge in nerdctl0 finite0; do
+    for protocol in tcp udp; do
+      "$@" -i "$bridge" -p "$protocol" -m "$protocol" --dport 7844 \
+        -m comment --comment finite-guest-tunnel-block -j DROP || return
+    done
+  done
+}
+
+present() { iptables -w 10 -t raw -C PREROUTING "$@" 2>/dev/null; }
+append() { present "$@" || iptables -w 10 -t raw -A PREROUTING "$@"; }
+remove() {
+  # Delete by specification, never by rule number, which could race with
+  # unrelated firewall changes. Repeat for copies an earlier apply left.
+  while present "$@"; do
+    iptables -w 10 -t raw -D PREROUTING "$@" || return
+  done
+}
+
+case "${1:-}" in
+  --apply)
+    for_each_rule append
+    for_each_rule present
+    ;;
+  --check) for_each_rule present ;;
+  --remove) for_each_rule remove ;;
+  *) echo "usage: $0 --apply|--check|--remove" >&2; exit 64 ;;
+esac

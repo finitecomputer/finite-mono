@@ -115,6 +115,11 @@ jobs:
             python3 /tmp/check-sites-cli.py --fsite /runtime/bin/fsite --skills /runtime/finite-skills
             /runtime/bin/fbrain --help >/dev/null
             test -x /runtime/bin/finite
+            for tunnel in cloudflared ngrok; do
+              test "$(command -v "$tunnel")" = "/usr/local/bin/$tunnel"
+              if "$tunnel" tunnel --url http://localhost:8080 2>/tmp/tunnel.err; then exit 1; fi
+              grep -Fq "tunnels and port forwarding are not allowed here" /tmp/tunnel.err
+            done
             python3 -c '\''import googleapiclient, google_auth_httplib2, google_auth_oauthlib'\''
             python3 -m py_compile /runtime/hermes-plugin/finitechat/adapter.py
             python3 -c '\''from hermes_cli.plugins import discover_plugins; discover_plugins(); from agent.web_search_registry import list_providers; names = [p.name for p in list_providers()]; assert "firecrawl" in names, names'\''

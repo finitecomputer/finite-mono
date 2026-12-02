@@ -13,6 +13,7 @@ publishing uses the `fsite` 0.6 Project Repository and Project Site model for
 static websites. Backend hosting is a separate service; do not promise app
 processes or document rendering through Sites.
 
-Do not expose a Runtime port, edit host networking, or substitute another
-Finite command family. If `fsite` is unavailable or too old for the requested
-output type, stop and report the missing product capability.
+Do not expose a Runtime port, open a tunnel (cloudflared, ngrok and the
+like), edit host networking, or substitute another Finite command family. If
+`fsite` is unavailable or too old for the requested output type, stop and
+report the missing product capability.
