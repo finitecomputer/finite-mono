@@ -181,6 +181,7 @@ fn stream_stages_exactly_its_summary_and_sizes_estimates_it() {
             )
         })
         .collect();
+    let cut = fixture::cut_name();
     for (path, why) in [
         ("agent/identity", "nostr-identity"),
         ("agent/hermes-home/config.yaml", "hermes-config"),
@@ -190,6 +191,7 @@ fn stream_stages_exactly_its_summary_and_sizes_estimates_it() {
             "token-in-text",
         ),
         (fixture::PARTIAL_WRITE, "partial-write"),
+        (cut.as_str(), "cut-name"),
         ("workspace/app/node_modules", "cache-dir"),
         ("workspace/app/dist", "build-output"),
         ("workspace/.config", "hidden-folder"),

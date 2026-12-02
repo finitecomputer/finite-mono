@@ -96,8 +96,12 @@ WHYS = (
     "site",
     "chat-attachment",
     "partial-write",
+    "cut-name",
     "runtime",
 )
+
+# The chat client cuts a stored attachment's name at 128 bytes, then trims its dots.
+NAME_CUT_BYTES = 120
 
 BUILD_DIRS = {b"dist", b"build", b"out", b"target", b"_build", b"obj", b"deps", b"vendor", b"coverage"}
 PROJECT_FILES = {
@@ -274,6 +278,9 @@ def allow_list(parts):
         # A write the client never finished: its name may hide what it is.
         if parts[-1].endswith(b".tmp"):
             return Verdict("runtime", "partial-write", length)
+        # A name the client may have cut at 128 bytes: its extension may be gone.
+        if len(parts[-1]) >= NAME_CUT_BYTES:
+            return Verdict("runtime", "cut-name", length)
         return Verdict("work", "chat-attachment", 2)
     if at(1, b"hermes-home") and length > 2:
         name = parts[2]

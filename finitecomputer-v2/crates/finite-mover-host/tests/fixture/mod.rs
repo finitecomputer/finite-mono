@@ -164,6 +164,15 @@ pub const STAGED: &[(&str, &str)] = &[
     ),
 ];
 
+/// A name the chat client may have cut (its extension gone), in its store:
+/// left, named.
+pub fn cut_name() -> String {
+    format!(
+        "agent/attachments/fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9/{}.p",
+        "a".repeat(124)
+    )
+}
+
 /// A write the chat client never finished, in its store: left, named.
 pub const PARTIAL_WRITE: &str = "agent/attachments/fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9/.client.p12.tmp";
 
@@ -232,6 +241,7 @@ pub fn build() -> Fixture {
         PARTIAL_WRITE,
         format!("{MARKER}-partial-write\n").as_bytes(),
     );
+    write(&cut_name(), format!("{MARKER}-cut-name\n").as_bytes());
     // Cache and runtime.
     write(
         "workspace/app/node_modules/pkg/index.js",

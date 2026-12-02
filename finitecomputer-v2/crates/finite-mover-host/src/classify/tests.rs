@@ -250,6 +250,14 @@ fn the_chat_attachment_store_is_work() {
         assert_eq!(of(&path), (Class::Runtime, Why::PartialWrite), "{path}");
         assert_eq!(depth(&path), 4, "{path}");
     }
+    // a name the client may have cut: its extension may be gone
+    let cut = format!("{}.p", "a".repeat(124));
+    for name in [cut.as_str(), &"b".repeat(120)] {
+        let path = format!("agent/attachments/{sha}/{name}");
+        assert_eq!(of(&path), (Class::Runtime, Why::CutName), "{path}");
+    }
+    let path = format!("agent/attachments/{sha}/{}.pdf", "c".repeat(115));
+    assert_eq!(of(&path), (Class::Work, Why::ChatAttachment), "{path}");
     // a name with its dot back is a secret's only in the store
     assert_eq!(of("workspace/notes/env"), (Class::Work, Why::Workspace));
     assert_eq!(of("agent/attachments"), (Class::Runtime, Why::Runtime));

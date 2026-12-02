@@ -163,8 +163,14 @@ pub enum Why {
     /// store: `.<name>.tmp` (finitechat-core/src/lib.rs:9197-9201) or
     /// `<name>.tmp`, its extension replaced (finitechat-cli/src/hermes.rs:
     /// 2703). Its name may hide what it holds (`.client.p12.tmp`), so it
-    /// stays, named.
+    /// stays, named; staff may carry one they've looked at.
     PartialWrite,
+    /// A name in the attachment store long enough that the chat client may
+    /// have cut it (at `NAME_CUT_BYTES`, then trimmed its dots:
+    /// finitechat-core/src/lib.rs:11144-11165), losing the extension that
+    /// would say it holds a credential (`….p12`). It stays, named; staff may
+    /// carry one they've looked at.
+    CutName,
     /// The runtime: everything that is neither history, work nor cache.
     Runtime,
     /// A path the operator's overrides leave ([`crate::overrides`]).
@@ -292,6 +298,10 @@ const SECRET_SUFFIXES: [&str; 6] = [".pem", ".key", ".p12", ".pfx", ".keystore",
 
 /// Directories that hold credentials, by name, anywhere.
 const SECRET_DIRS: [&str; 3] = [".ssh", ".gnupg", ".aws"];
+
+/// The chat client cuts a stored attachment's name at 128 bytes, then trims
+/// its dots: a name this long may have lost its extension.
+pub const NAME_CUT_BYTES: usize = 120;
 
 /// The Hermes home's history, by top-level name: files, databases (each
 /// with its SQLite sidecars), then directories.
@@ -482,6 +492,9 @@ fn allow_list(parts: &[&[u8]]) -> Verdict {
     if at(1, "attachments") && len > 2 {
         if parts[len - 1].ends_with(b".tmp") {
             return verdict(Class::Runtime, Why::PartialWrite, len);
+        }
+        if parts[len - 1].len() >= NAME_CUT_BYTES {
+            return verdict(Class::Runtime, Why::CutName, len);
         }
         return verdict(Class::Work, Why::ChatAttachment, 2);
     }
