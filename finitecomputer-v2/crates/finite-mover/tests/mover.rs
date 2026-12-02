@@ -891,7 +891,10 @@ fn secrets_that_cannot_be_read_or_are_refused_never_hold_up_the_stage() {
     assert_eq!(world.work()[0].outcome, "staged");
     assert!(world.fake.platform().handoffs.is_empty());
     assert!(
-        world.log("host.log").iter().all(|l| !l.contains("--seal-telegram")),
+        world
+            .log("host.log")
+            .iter()
+            .all(|l| !l.contains("--seal-telegram")),
         "telegram not sealed when secrets read failed"
     );
     // finite.chat refuses the hand-off (400): the stage goes on
@@ -900,7 +903,10 @@ fn secrets_that_cannot_be_read_or_are_refused_never_hold_up_the_stage() {
     world.fake.tell(OLD, "asked", 1, secrets_command(1));
     assert_eq!(world.work()[0].outcome, "staged");
     assert!(
-        world.log("host.log").iter().all(|l| !l.contains("--seal-telegram")),
+        world
+            .log("host.log")
+            .iter()
+            .all(|l| !l.contains("--seal-telegram")),
         "telegram not sealed when hand-off was refused"
     );
     assert_eq!(

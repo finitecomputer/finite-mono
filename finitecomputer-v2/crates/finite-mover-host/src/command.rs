@@ -119,9 +119,7 @@ pub fn parse<'a>(words: impl IntoIterator<Item = &'a str>) -> Result<Operation, 
                 }
             }
             if seal_telegram && stage.is_none() {
-                return Err(HostError::Usage(
-                    "--seal-telegram requires --stage".into(),
-                ));
+                return Err(HostError::Usage("--seal-telegram requires --stage".into()));
             }
             Ok(if stream {
                 Operation::Stream {

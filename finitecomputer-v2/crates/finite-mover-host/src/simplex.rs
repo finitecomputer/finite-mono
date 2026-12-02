@@ -474,13 +474,8 @@ fn turn_off(tree: &Tree) -> Result<(), HostError> {
 pub fn seal_telegram(tree: &Tree) -> Result<bool, HostError> {
     with_writes(|| {
         let config_changed = turn_off_platform(tree, "telegram")?;
-        let env_changed = rewrite_hermes_file(
-            tree,
-            ENV,
-            ENV_REWRITE,
-            ENV_MAX_BYTES,
-            disable_telegram_env,
-        )?;
+        let env_changed =
+            rewrite_hermes_file(tree, ENV, ENV_REWRITE, ENV_MAX_BYTES, disable_telegram_env)?;
         Ok(config_changed || env_changed)
     })
 }

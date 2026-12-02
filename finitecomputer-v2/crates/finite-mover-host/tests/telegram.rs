@@ -159,7 +159,10 @@ fn seal_telegram_turns_off_config_yaml_and_is_idempotent() {
     let second = entries(&tree.stream(true));
     let summary2: Value = serde_json::from_slice(&second[SUMMARY_ENTRY]).unwrap();
     assert_eq!(summary2["telegram_sealed"], true);
-    assert_eq!(std::fs::metadata(tree.root.join(CONFIG)).unwrap().ino(), ino);
+    assert_eq!(
+        std::fs::metadata(tree.root.join(CONFIG)).unwrap().ino(),
+        ino
+    );
 }
 
 /// Goal: legacy agents that configured `TELEGRAM_BOT_TOKEN` in `.env` have
