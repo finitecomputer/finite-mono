@@ -8,13 +8,17 @@ the problem; FIN-981 tracks the owners whose sites use one today.
 The Runner hosts import `nixos/modules/guest-tunnel-block.nix` through
 `kata-runner-host.nix`. When enabled, its early boot unit
 `finite-guest-tunnel-block.service` runs `infra/scripts/block-guest-tunnels`
-to drop guest traffic to port 7844, TCP and UDP, in raw PREROUTING.
-Cloudflare tunnels reach Cloudflare's edge only on that port, named tunnels
-and quick `trycloudflare.com` ones alike, and nothing of ours uses it.
+to drop guest traffic to port 7844, TCP and UDP. Cloudflare tunnels reach
+Cloudflare's edge only on that port, named tunnels and quick
+`trycloudflare.com` ones alike, and nothing of ours uses it.
 
-- The rules sit before conntrack, so they also end tunnels that are already
-  connected. They are appended, so the CVE-2026-98432 barrier stays the first
-  rule.
+- raw PREROUTING drops a guest's packets to 7844 before conntrack, so no new
+  tunnel connects. These rules are appended, so the CVE-2026-98432 barrier
+  stays the first rule.
+- mangle FORWARD drops the edge's packets to a guest on a flow the guest
+  opened to 7844. Without it, a tunnel that was up before the block could
+  keep delivering requests to the guest for minutes, losing only its replies.
+  With both, a running tunnel goes silent both ways and times out.
 - They match `nerdctl0`, nerdctl's default bridge, where live guests sit, and
   `finite0`, the network `kata-host-runtime.nix` declares but the Runner
   doesn't select (FIN-990). Covering both keeps the block if guests move.
@@ -48,6 +52,9 @@ iptables -t raw -S PREROUTING
 ```
 
 `--guest-tunnels` reports `block-off` and counts the tracked flows to 7844.
+It reports `unknown` (`earlier-rule-may-skip-block`, exit 2) when a rule
+before the block could skip it, such as an `ACCEPT` or a jump to another
+chain, and lists those rules. Read them before trusting the block.
 Set `finite.guestTunnelBlock.enable = true;` in `kata-runner-host.nix`, then
 build and deploy each host's closure through its normal runbook. After the
 switch, on each host:
@@ -64,7 +71,12 @@ switch, on each host:
 To block before a closure can deploy, copy `infra/scripts/block-guest-tunnels`
 to the host and run it as root with `--apply`. Those rules last until reboot,
 and the probe reports `block-incomplete` until the closure with the unit
-lands.
+lands. If `--apply` fails, run `--remove` so no partial block is left.
+
+If the unit fails to start, systemd runs its `--remove` and the block is off:
+the probe reports `block-off`. Read `journalctl -u finite-guest-tunnel-block`,
+fix the cause, then `systemctl restart finite-guest-tunnel-block.service`.
+The script fails, rather than guessing, when it can't list the firewall.
 
 ## Roll back
 
@@ -75,7 +87,8 @@ systemctl stop finite-guest-tunnel-block.service
 scripts/finite-status --guest-tunnels
 ```
 
-Stopping the unit removes exactly its rules and leaves the CVE barrier. Set
+Stopping the unit removes exactly its rules and leaves the CVE barrier. It
+fails if it can't list the firewall or a rule remains. Set
 the option back to `false` and deploy, so a reboot doesn't bring the block
 back; switching to that closure also stops the unit. Rules applied by hand
 come off with `infra/scripts/block-guest-tunnels --remove`. Run both status

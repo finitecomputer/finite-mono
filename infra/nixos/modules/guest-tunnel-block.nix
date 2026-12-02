@@ -1,6 +1,7 @@
 # FIN-979: Kata guests may not put their computer on the internet through a
 # Cloudflare tunnel. When enabled, drops guest traffic to port 7844 (TCP and
-# UDP) in raw PREROUTING, after the CVE-2026-98432 barrier, which stays first.
+# UDP) in raw PREROUTING, after the CVE-2026-98432 barrier, which stays first,
+# and the edge's traffic back to guests on those flows in mangle FORWARD.
 #
 # Off by default: owners hear first (FIN-981), then the cutoff turns it on in
 # kata-runner-host.nix. Runbook: infra/runbooks/guest-tunnel-block.md.
@@ -43,8 +44,10 @@ in
         RemainAfterExit = true;
         ExecStart = "${script} --apply";
         # Stopping the unit, or switching to a closure without it, removes
-        # exactly these rules: the whole rollback.
-        ExecStop = "${script} --remove";
+        # exactly these rules: the whole rollback. ExecStopPost, unlike
+        # ExecStop, also runs after a failed start, so a half-applied block
+        # never outlives its unit.
+        ExecStopPost = "${script} --remove";
       };
     };
   };

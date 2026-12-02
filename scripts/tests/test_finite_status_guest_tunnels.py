@@ -17,8 +17,9 @@ spec = importlib.util.spec_from_file_location(
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
+RAW = ("raw", "PREROUTING")
+MANGLE = ("mangle", "FORWARD")
 BARRIER = shlex.join(module.CVE_BARRIER)
-RPFILTER = "-A PREROUTING -j nixos-fw-rpfilter"
 TUNNEL = ("ipv4     2 tcp      6 431999 ESTABLISHED src=10.4.0.5 dst=198.41.192.7 "
           "sport=40000 dport=7844 src=198.41.192.7 dst=203.0.113.2 sport=7844 "
           "dport=40000 [ASSURED] mark=0 use=1")
@@ -27,6 +28,7 @@ QUIC = ("ipv4     2 udp      17 29 src=10.4.0.6 dst=198.41.200.13 sport=51000 "
 # Traffic answered from port 7844 is not a guest dialing out to it.
 REPLY = ("ipv4     2 tcp      6 100 ESTABLISHED src=198.51.100.9 dst=10.4.0.5 "
          "sport=7844 dport=443 src=10.4.0.5 dst=198.51.100.9 sport=443 dport=7844 mark=0 use=1")
+OFF = {"ActiveState": "inactive", "WantedBy": "", "FragmentPath": ""}
 
 
 class GuestTunnelsTests(unittest.TestCase):
@@ -34,7 +36,10 @@ class GuestTunnelsTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
-        self.ours = [shlex.join(rule) for rule in module.RULES.values()]
+        self.ours = {
+            chain: [shlex.join(rule) for (t, c, rule) in module.RULES.values() if (t, c) == chain]
+            for chain in module.CHAINS
+        }
         # NixOS's layout: /etc/systemd/system is a store directory whose unit
         # and wants links point at the store.
         source = self.root / f"nix/store/unit-block/{module.UNIT}"
@@ -51,53 +56,75 @@ class GuestTunnelsTests(unittest.TestCase):
             "FragmentPath": f"/nix/store/unit-block/{module.UNIT}",
         }
 
-    def verdict(self, rules=None, unit=None, conntrack=""):
-        rules = "\n".join([BARRIER, RPFILTER, *self.ours]) if rules is None else rules
-        return module.verdict(rules, self.unit if unit is None else unit, conntrack, root=self.root)
+    def listings(self, raw=None, mangle=None):
+        return {
+            RAW: "\n".join([BARRIER, *self.ours[RAW]] if raw is None else raw),
+            MANGLE: "\n".join(self.ours[MANGLE] if mangle is None else mangle),
+        }
+
+    def verdict(self, unit=None, conntrack="", **chains):
+        return module.verdict(self.listings(**chains), self.unit if unit is None else unit,
+                              conntrack, root=self.root)
 
     def test_declarative_block_after_the_barrier_is_green(self):
         result = self.verdict()
         self.assertEqual((result["status"], result["state"]), ("green", "blocked"))
         self.assertTrue(result["cve_barrier_first"])
+        self.assertEqual(len(result["rules_present"]), 8)
         self.assertEqual(result["persistent_boot_link"],
                          f"/etc/systemd/system/multi-user.target.wants/{module.UNIT}")
 
     def test_shipped_off_is_red_block_off(self):
-        result = self.verdict(rules=BARRIER, unit={"ActiveState": "inactive", "WantedBy": "",
-                                                   "FragmentPath": ""})
+        result = self.verdict(unit=OFF, raw=[BARRIER], mangle=[])
         self.assertEqual((result["status"], result["state"]), ("red", "block-off"))
         self.assertTrue(result["cve_barrier_first"])
 
     def test_each_missing_rule_is_red(self):
-        for name, missing in zip(module.RULES, self.ours):
-            with self.subTest(rule=name):
-                rules = "\n".join(rule for rule in self.ours if rule != missing)
-                result = self.verdict(rules=rules)
-                self.assertEqual((result["status"], result["state"]), ("red", "block-incomplete"))
-                self.assertFalse(result["rules_present"][name])
+        for chain in module.CHAINS:
+            for missing in self.ours[chain]:
+                with self.subTest(rule=missing):
+                    kept = [rule for rule in self.ours[chain] if rule != missing]
+                    result = (self.verdict(raw=kept) if chain == RAW
+                              else self.verdict(mangle=kept))
+                    self.assertEqual((result["status"], result["state"]),
+                                     ("red", "block-incomplete"))
 
-    def test_a_rule_for_another_port_or_bridge_is_not_evidence(self):
-        for old, new in (("7844", "7845"), ("nerdctl0", "eth0"), ("DROP", "ACCEPT")):
+    def test_a_rule_for_another_port_bridge_or_direction_is_not_evidence(self):
+        for chain, old, new in ((RAW, "7844", "7845"), (RAW, "nerdctl0", "eth0"),
+                                (RAW, "DROP", "ACCEPT"), (MANGLE, "REPLY", "ORIGINAL"),
+                                (MANGLE, "-o nerdctl0", "-i nerdctl0")):
             with self.subTest(change=new):
-                rules = "\n".join([self.ours[0].replace(old, new), *self.ours[1:]])
-                self.assertEqual(self.verdict(rules=rules)["status"], "red")
+                rules = [self.ours[chain][0].replace(old, new), *self.ours[chain][1:]]
+                result = (self.verdict(raw=rules) if chain == RAW else self.verdict(mangle=rules))
+                self.assertEqual(result["status"], "red")
 
-    def test_accept_or_return_before_the_block_skips_it(self):
-        for verdict in ("ACCEPT", "RETURN"):
-            with self.subTest(verdict=verdict):
-                skip = f"-A PREROUTING -s 10.4.0.0/24 -j {verdict}"
-                for rules in ([skip, *self.ours], [*self.ours[:2], skip, *self.ours[2:]]):
-                    result = self.verdict(rules="\n".join(rules))
-                    self.assertTrue(result["accept_before_block"])
-                    self.assertEqual(result["status"], "red")
+    def test_an_earlier_rule_that_might_skip_the_block_is_unknown_not_green(self):
+        # Without simulating the firewall the probe can't tell an ACCEPT for
+        # loopback from one for guests, or what another chain does.
+        for earlier in ("-A {chain} -s 10.4.0.0/24 -j ACCEPT", "-A {chain} -i lo -j ACCEPT",
+                        "-A {chain} -j RETURN", "-A {chain} -j guest-allow",
+                        "-A {chain} -g guest-allow"):
+            for chain in module.CHAINS:
+                with self.subTest(earlier=earlier, chain=chain):
+                    rule = earlier.format(chain=chain[1])
+                    ours = self.ours[chain]
+                    rules = [*ours[:1], rule, *ours[1:]]
+                    result = self.verdict(raw=rules) if chain == RAW else self.verdict(mangle=rules)
+                    self.assertEqual(result["status"], "unknown")
+                    self.assertEqual(result["state"], "earlier-rule-may-skip-block")
+                    self.assertEqual(result["earlier_rules_unverified"], [f"{chain[0]}: {rule}"])
 
-    def test_accept_after_the_block_and_jumps_to_chains_are_fine(self):
-        rules = "\n".join([RPFILTER, *self.ours, "-A PREROUTING -j ACCEPT"])
-        self.assertEqual(self.verdict(rules=rules)["status"], "green")
+    def test_rules_that_cannot_skip_the_block_and_later_accepts_are_fine(self):
+        rules = ["-A PREROUTING -p udp -j NOTRACK", BARRIER, *self.ours[RAW],
+                 "-A PREROUTING -j ACCEPT"]
+        mangle = ["-A FORWARD -j MARK --set-xmark 0x1/0xffffffff", "-A FORWARD -p tcp",
+                  *self.ours[MANGLE]]
+        result = self.verdict(raw=rules, mangle=mangle)
+        self.assertEqual(result["status"], "green", result)
+        self.assertFalse(result["cve_barrier_first"])
 
     def test_hand_applied_rules_without_the_unit_do_not_survive_reboot(self):
-        unit = {"ActiveState": "inactive", "WantedBy": "", "FragmentPath": ""}
-        result = self.verdict(unit=unit)
+        result = self.verdict(unit=OFF)
         self.assertEqual((result["status"], result["state"]), ("red", "block-incomplete"))
 
     def test_runtime_only_unit_is_red(self):
@@ -123,21 +150,30 @@ class GuestTunnelsTests(unittest.TestCase):
         ]) as run:
             return module.collect(root=self.root), run
 
-    def test_collector_reads_rules_unit_and_conntrack(self):
+    def test_collector_reads_both_chains_the_unit_and_conntrack(self):
         properties = "\n".join(f"{key}={value}" for key, value in self.unit.items())
-        report, run = self.collect(["\n".join([BARRIER, *self.ours]), properties], TUNNEL)
+        listings = self.listings()
+        report, run = self.collect([listings[RAW], listings[MANGLE], properties], TUNNEL)
         section = report["sections"]["guest_tunnels"]
         self.assertEqual((report["overall_status"], report["exit_code"]), ("green", 0))
         self.assertEqual(section["flows_to_7844"], 1)
-        self.assertEqual(run.call_args_list[0].args[0],
-                         ("iptables", "-w", "10", "-t", "raw", "-S", "PREROUTING"))
-        self.assertEqual(run.call_args_list[1].args[0][:3], ("systemctl", "show", module.UNIT))
+        self.assertEqual([call.args[0] for call in run.call_args_list[:2]], [
+            ("iptables", "-w", "10", "-t", "raw", "-S", "PREROUTING"),
+            ("iptables", "-w", "10", "-t", "mangle", "-S", "FORWARD"),
+        ])
+        self.assertEqual(run.call_args_list[2].args[0][:3], ("systemctl", "show", module.UNIT))
 
     def test_collector_without_conntrack_still_judges_the_rules(self):
-        report, _ = self.collect([BARRIER, "ActiveState=inactive\nWantedBy=\nFragmentPath=\n"])
+        report, _ = self.collect([BARRIER, "", "ActiveState=inactive\nWantedBy=\nFragmentPath=\n"])
         section = report["sections"]["guest_tunnels"]
         self.assertEqual((report["overall_status"], section["state"]), ("red", "block-off"))
         self.assertIsNone(section["flows_to_7844"])
+
+    def test_unknown_exits_2(self):
+        properties = "\n".join(f"{key}={value}" for key, value in self.unit.items())
+        listings = self.listings(mangle=["-A FORWARD -j ACCEPT", *self.ours[MANGLE]])
+        report, _ = self.collect([listings[RAW], listings[MANGLE], properties])
+        self.assertEqual((report["overall_status"], report["exit_code"]), ("unknown", 2))
 
     def test_collector_failure_is_unknown(self):
         with mock.patch.object(module.subprocess, "run",
