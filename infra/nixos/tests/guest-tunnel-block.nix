@@ -252,9 +252,9 @@ pkgs.testers.runNixOSTest {
             assert flows >= 1, flows
             runner.succeed("systemctl start finite-guest-tunnel-block.service", "touch /tmp/flag")
             runner.wait_until_succeeds("test -s /tmp/hold.rc", timeout=60)
-            log = runner.succeed("cat /tmp/hold.log; rm -f /tmp/hold.rc /tmp/hold.log")
+            hold_log = runner.succeed("cat /tmp/hold.log; rm -f /tmp/hold.rc /tmp/hold.log")
             # The edge kept streaming; none of it reached the guest.
-            assert "received 0" in log, log
+            assert "received 0" in hold_log, hold_log
             assert echo(protocol, 7844) == 3
             assert probe(0)["state"] == "blocked"
   '';
