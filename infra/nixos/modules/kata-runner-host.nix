@@ -158,9 +158,8 @@ in
       "/etc/finite/runner-shared.env"
     ];
 
-    # Off until the FIN-981 cutoff, after the owners of tunnelled sites have
-    # heard from us. Turning it on needs explicit production authorization and
-    # the runbook's before and after checks: infra/runbooks/guest-tunnel-block.md.
-    finite.guestTunnelBlock.enable = false;
+    # Enabled per FIN-979 / FIN-981 cutoff authorization. Runbook (including
+    # before/after checks and rollback): infra/runbooks/guest-tunnel-block.md.
+    finite.guestTunnelBlock.enable = true;
   };
 }
