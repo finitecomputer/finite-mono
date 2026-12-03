@@ -34,9 +34,10 @@ guest, so guests ask public resolvers directly, and with open egress they can
 reach any resolver or DNS-over-HTTPS service anyway.
 
 The rest is a nudge, not a wall. The Runtime image ships no tunnel binaries,
-and `cloudflared` and `ngrok` on PATH explain the rule and fail. Agent guidance
-says tunnels and port forwarding aren't allowed (the Finite Chat platform
-hint and the website skills). The image runs as root with apt, so an agent
+and `cloudflared` and `ngrok` on PATH explain the rule and fail, so an agent
+learns it when it reaches for one. The website and publish-web-apps skills
+say tunnels and port forwarding aren't allowed. The rule is deliberately not
+in the per-turn system prompt. The image runs as root with apt, so an agent
 can still download a binary; only Cloudflare's port is enforced.
 
 ## Turn it on
