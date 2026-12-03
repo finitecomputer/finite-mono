@@ -159,8 +159,8 @@ in
     ];
 
     # Off until the FIN-981 cutoff, after the owners of tunnelled sites have
-    # heard from us. Turning it on needs Paul's go-ahead and the runbook's
-    # before and after checks: infra/runbooks/guest-tunnel-block.md.
+    # heard from us. Turning it on needs explicit production authorization and
+    # the runbook's before and after checks: infra/runbooks/guest-tunnel-block.md.
     finite.guestTunnelBlock.enable = false;
   };
 }

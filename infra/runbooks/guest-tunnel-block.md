@@ -41,9 +41,9 @@ can still download a binary; only Cloudflare's port is enforced.
 
 ## Turn it on
 
-Only at the FIN-981 cutoff, or sooner if Paul decides, and only with Paul's
-go-ahead. Before, on each Runner host as root, with the current
-`finite-status` bundle:
+Only at the FIN-981 cutoff, or sooner if that is decided, and only with
+explicit production authorization. Before, on each Runner host as root, with
+the current `finite-status` bundle:
 
 ```sh
 scripts/finite-status --tcp-security
