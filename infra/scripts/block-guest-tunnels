@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# FIN-979: Kata guests may not put their computer on the internet through a
+# Cloudflare tunnel. cloudflared reaches Cloudflare's edge only on port 7844
+# (TCP for HTTP/2, UDP for QUIC), for named and quick (trycloudflare.com)
+# tunnels alike, and nothing of ours uses that port.
+#
+# Two rules per bridge and protocol:
+# - raw PREROUTING drops a guest's packets to port 7844 before conntrack, so
+#   no new tunnel connects. They are appended, never inserted: the
+#   CVE-2026-98432 barrier must stay the first rule (finite-status
+#   --tcp-security).
+# - mangle FORWARD drops the edge's packets to a guest on a flow the guest
+#   opened to port 7844, so a tunnel that was up before the block stops
+#   delivering requests too, instead of only losing its replies.
+#
+# Presence is read from `iptables -S`, never inferred from a failed -C, so a
+# firewall that can't be read fails the command. Runbook:
+# infra/runbooks/guest-tunnel-block.md.
+set -euo pipefail
+
+# Each rule as `iptables -S` prints it, after its table: TABLE CHAIN SPEC...
+# Live guests sit on nerdctl's default bridge. finite0 is the network
+# kata-host-runtime.nix declares but the Runner doesn't select (FIN-990);
+# covering it keeps the block if guests move there. Neither bridge gives
+# guests IPv6.
+rules() {
+  local bridge protocol
+  for bridge in nerdctl0 finite0; do
+    for protocol in tcp udp; do
+      echo "raw PREROUTING -i $bridge -p $protocol -m $protocol --dport 7844" \
+        "-m comment --comment finite-guest-tunnel-block -j DROP"
+      echo "mangle FORWARD -o $bridge -p $protocol -m conntrack --ctorigdstport 7844" \
+        "--ctdir REPLY -m comment --comment finite-guest-tunnel-block -j DROP"
+    done
+  done
+}
+
+# TABLE CHAIN SPEC...: how many copies of the rule the chain holds. Fails,
+# rather than answering 0, when the chain can't be listed.
+copies() {
+  local table=$1 chain=$2 listing
+  shift 2
+  listing=$(iptables -w 10 -t "$table" -S "$chain") || return
+  grep -Fxc -- "-A $chain $*" <<<"$listing" || true
+}
+
+append() {
+  local count
+  count=$(copies "$@") || return
+  [ "$count" -gt 0 ] || iptables -w 10 -t "$1" -A "${@:2}"
+}
+present() {
+  local count
+  count=$(copies "$@") || return
+  [ "$count" -gt 0 ]
+}
+remove() {
+  # Delete by specification, never by rule number, which could race with
+  # unrelated firewall changes. Repeat for copies an earlier apply left.
+  local count
+  count=$(copies "$@") || return
+  while [ "$count" -gt 0 ]; do
+    iptables -w 10 -t "$1" -D "${@:2}" || return
+    count=$(copies "$@") || return
+  done
+}
+absent() {
+  local count
+  count=$(copies "$@") || return
+  [ "$count" -eq 0 ]
+}
+
+# Runs ACTION on every rule; stops at the first failure.
+for_each_rule() {
+  local action=$1 rule
+  while read -r rule; do
+    # shellcheck disable=SC2086 # a rule is words without spaces
+    "$action" $rule || return
+  done < <(rules)
+}
+
+case "${1:-}" in
+  --apply)
+    for_each_rule append
+    for_each_rule present
+    ;;
+  --check) for_each_rule present ;;
+  --remove)
+    for_each_rule remove
+    for_each_rule absent
+    ;;
+  *) echo "usage: $0 --apply|--check|--remove" >&2; exit 64 ;;
+esac

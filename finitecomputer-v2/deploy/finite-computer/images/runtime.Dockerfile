@@ -128,6 +128,9 @@ COPY finitechat/containers/agent/reconcile_hermes_config.py /opt/reconcile_herme
 COPY finitechat/containers/agent/recover_chat_boot.py /opt/recover_chat_boot.py
 COPY finitechat/containers/agent/probe_hermes_vision.py /opt/probe_hermes_vision.py
 COPY finitechat/containers/agent/run_hermes_gateway.sh /opt/run_hermes_gateway.sh
+# FIN-979: the image ships no tunnel binaries; these two names explain the rule.
+COPY finitechat/containers/agent/tunnel-not-allowed.sh /usr/local/bin/cloudflared
+COPY finitechat/containers/agent/tunnel-not-allowed.sh /usr/local/bin/ngrok
 COPY finitecomputer-v2/deploy/finite-computer/runtime-template/healthcheck.sh /runtime/healthcheck.sh
 COPY finitecomputer-v2/deploy/finite-computer/runtime-template/README.md /runtime/README.md
 
@@ -138,6 +141,8 @@ RUN chmod +x \
       /opt/recover_chat_boot.py \
       /opt/probe_hermes_vision.py \
       /opt/run_hermes_gateway.sh \
+      /usr/local/bin/cloudflared \
+      /usr/local/bin/ngrok \
       /runtime/bin/finite \
       /runtime/healthcheck.sh
 RUN ln -sf /runtime/bin/finite /usr/local/bin/finite
