@@ -175,6 +175,51 @@ pub fn brain_ids_in_entries(entries: &[zip_tail::Entry]) -> Vec<String> {
     ids.into_iter().collect()
 }
 
+/// Folder paths actually present in the stage under
+/// `workspace/finitebrain/<brain_id>/<folder>/...`, keyed by Brain id.
+/// Includes every ancestor directory prefix so nested restricted folders and
+/// their parents both match.
+pub fn brain_folders_in_entries(entries: &[zip_tail::Entry]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut folders: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in entries {
+        let Some(rest) = entry.name.strip_prefix("workspace/finitebrain/") else {
+            continue;
+        };
+        let Some((brain, inside)) = rest.split_once('/') else {
+            continue;
+        };
+        if !valid_brain_id(brain) {
+            continue;
+        }
+        let dirs = folders.entry(brain.to_string()).or_default();
+        for (i, _) in inside.match_indices('/') {
+            let dir = inside[..i].trim_matches('/');
+            if !dir.is_empty() {
+                dirs.insert(dir.to_string());
+            }
+        }
+    }
+    folders
+}
+
+/// Keep only restricted folders that the stage actually holds, dropping any
+/// Brain left with no restricted folders present in the stage (so hidden
+/// `admin_only`/`owner` folder names and reader lists are never leaked).
+pub fn filter_staged_folders(
+    restricted: &mut Vec<RestrictedBrain>,
+    staged: &BTreeMap<String, BTreeSet<String>>,
+) {
+    restricted.retain_mut(|brain| {
+        let Some(present) = staged.get(&brain.brain) else {
+            return false;
+        };
+        brain
+            .folders
+            .retain(|folder| present.contains(folder.path.trim_matches('/')));
+        !brain.folders.is_empty()
+    });
+}
+
 /// Read restricted folders for `brain_ids` directly from `finite-brain.sqlite3`
 /// in strict read-only mode.
 pub fn read_db(db: &Path, brain_ids: &[String]) -> Result<Vec<RestrictedBrain>, BrainAccessError> {

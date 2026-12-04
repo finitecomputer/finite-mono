@@ -30,7 +30,7 @@
 //!   unread out, wherever it falls. Then `complete` makes the zip whole and
 //!   writes `manifest.json` last.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -41,8 +41,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::brain_access::{
-    BrainAccess, BrainAccessError, NoBrainAccess, RestrictedBrain, brain_ids_in_entries,
-    reader_ids, resolve_readers,
+    BrainAccess, BrainAccessError, NoBrainAccess, RestrictedBrain, brain_folders_in_entries,
+    brain_ids_in_entries, filter_staged_folders, reader_ids, resolve_readers,
 };
 use crate::sink::{Completed, Part, SinkError, StageSink};
 use crate::zip_scan::{ScanError, Scanned, Scanner};
@@ -287,7 +287,9 @@ pub fn upload_stage_with_brain_access(
     let mut restricted_folders = if summary.brains.is_empty() {
         Vec::new()
     } else {
-        brain_access.restricted(&summary.brains)?
+        let mut folders = brain_access.restricted(&summary.brains)?;
+        filter_staged_folders(&mut folders, &summary.brain_folders);
+        folders
     };
     let uids = reader_ids(&restricted_folders);
     if !uids.is_empty() {
@@ -484,6 +486,7 @@ struct CheckedSummary {
     left_more: u64,
     simplex: bool,
     brains: Vec<String>,
+    brain_folders: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The end: the central directory lists exactly what streamed past (every
@@ -540,6 +543,7 @@ fn check(sent: &Sent) -> Result<CheckedSummary, StageError> {
         left_more,
         simplex: entries.iter().any(|entry| entry.name == SIMPLEX_ENTRY),
         brains: brain_ids_in_entries(&entries),
+        brain_folders: brain_folders_in_entries(&entries),
     })
 }
 
