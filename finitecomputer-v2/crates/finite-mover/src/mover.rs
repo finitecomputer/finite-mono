@@ -375,11 +375,10 @@ impl<'a> Mover<'a> {
         if items.is_empty() {
             return Ok(false);
         }
-        let has_telegram = items
-            .iter()
-            .any(|item| item.kind == crate::contract::SecretKind::TelegramBotToken);
         match self.platform.hand_off(&command.old, &command.id, &items) {
-            Ok(_) => Ok(has_telegram),
+            Ok(taken) => Ok(taken
+                .handed
+                .contains(&crate::contract::SecretKind::TelegramBotToken)),
             Err(
                 error @ SinkError::Refused {
                     status: 400..=499, ..
