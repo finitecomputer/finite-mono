@@ -53,6 +53,9 @@ pub struct Summary {
     /// (`stream` only: `sizes` reads no file to decide it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub simplex: Option<Carry>,
+    /// Whether Telegram was sealed off on the old agent (`--seal-telegram`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub telegram_sealed: bool,
 }
 
 /// The running totals of a walk.
@@ -120,6 +123,7 @@ impl Tallies {
             left,
             left_more,
             simplex: None,
+            telegram_sealed: false,
         }
     }
 }

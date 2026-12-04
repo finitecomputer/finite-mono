@@ -108,10 +108,15 @@ const SEALED_PREFIX: &str = "simplex.moved-";
 /// sealed name only once they pass. Never taken for a seal.
 const PENDING_PREFIX: &str = "simplex.sealing-";
 const OWNER_MARK: &str = ".owner-";
-/// The Hermes config, and the temporary file it is rewritten through.
+/// The Hermes config and env, and the temporary files they are rewritten through.
 const HERMES_HOME: &str = "hermes-home";
 const CONFIG: &str = "config.yaml";
 const CONFIG_REWRITE: &str = ".config.yaml.finite-mover-seal";
+const ENV: &str = ".env";
+const ENV_REWRITE: &str = "..env.finite-mover-seal";
+const ENV_MAX_BYTES: u64 = 1024 * 1024;
+const TELEGRAM_ENV: &str = "TELEGRAM_BOT_TOKEN";
+const MOVED_TELEGRAM_ENV: &str = "FINITE_MOVED_TELEGRAM_BOT_TOKEN";
 /// Each database, and the stage entry it becomes.
 const DATABASES: [(&str, &str); 2] = [
     ("identity_chat.db", CHAT_ENTRY),
@@ -447,41 +452,77 @@ fn sealed_owner(name: &str) -> Option<i64> {
 }
 
 /// Turn managed SimpleX off in the Hermes config, if it is on, by one
-/// token ([`turned_off`]): written through a temporary beside it, with the
-/// original's owner and mode, then renamed over it. A config that can't
-/// be turned off that way is left exactly as it is; the folder renamed
+/// token ([`turned_off_platform`]): written through a temporary beside it,
+/// with the original's owner and mode, then renamed over it. A config that
+/// can't be turned off that way is left exactly as it is; the folder renamed
 /// aside already keeps the old core from starting.
 fn turn_off(tree: &Tree) -> Result<(), HostError> {
-    let path = format!("{AGENT}/{HERMES_HOME}/{CONFIG}");
+    let _ = turn_off_platform(tree, "simplex")?;
+    Ok(())
+}
+
+/// Turn Telegram off on the old agent once its bot token has been handed off
+/// to finite.chat (FIN-484), so restarting the old agent cannot take the bot's
+/// webhook back:
+/// - `gateway.platforms.telegram.enabled: true` → `false` in `config.yaml`
+///   (keeping the token itself for retries and backup);
+/// - `TELEGRAM_BOT_TOKEN=...` → `FINITE_MOVED_TELEGRAM_BOT_TOKEN=...` in
+///   `.env` (so Hermes never starts a legacy env-configured bot, while retries
+///   and backup keep the value).
+///
+/// Returns whether either file was rewritten.
+pub fn seal_telegram(tree: &Tree) -> Result<bool, HostError> {
+    with_writes(|| {
+        let config_changed = turn_off_platform(tree, "telegram")?;
+        let env_changed =
+            rewrite_hermes_file(tree, ENV, ENV_REWRITE, ENV_MAX_BYTES, disable_telegram_env)?;
+        Ok(config_changed || env_changed)
+    })
+}
+
+fn turn_off_platform(tree: &Tree, platform: &str) -> Result<bool, HostError> {
+    rewrite_hermes_file(tree, CONFIG, CONFIG_REWRITE, CONFIG_MAX_BYTES, |bytes| {
+        turned_off_platform(bytes, platform)
+    })
+}
+
+fn rewrite_hermes_file(
+    tree: &Tree,
+    name: &str,
+    tmp_name: &str,
+    max_bytes: u64,
+    rewrite: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> Result<bool, HostError> {
+    let path = format!("{AGENT}/{HERMES_HOME}/{name}");
     let failed = |error: Errno| HostError::io(path.clone().into(), error.into());
     let Some(agent) = open_in(tree, tree.root(), AGENT)? else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(home) = open_in(tree, &agent, HERMES_HOME)? else {
-        return Ok(());
+        return Ok(false);
     };
-    let file = match open_regular(&home, &c_name(CONFIG)?) {
+    let file = match open_regular(&home, &c_name(name)?) {
         Ok(Some(file)) if tree.holds(&file).map_err(failed)? => file,
-        Ok(_) | Err(Errno::NOENT | Errno::LOOP) => return Ok(()),
+        Ok(_) | Err(Errno::NOENT | Errno::LOOP) => return Ok(false),
         Err(error) => return Err(failed(error)),
     };
     let stat = rustix::fs::fstat(&file).map_err(failed)?;
     let mut original = Vec::new();
     (&file)
-        .take(CONFIG_MAX_BYTES + 1)
+        .take(max_bytes + 1)
         .read_to_end(&mut original)
         .map_err(|error| HostError::io(path.clone().into(), error))?;
-    if original.len() as u64 > CONFIG_MAX_BYTES {
-        return Ok(());
+    if original.len() as u64 > max_bytes {
+        return Ok(false);
     }
-    let Some(rewritten) = turned_off(&original) else {
-        return Ok(());
+    let Some(rewritten) = rewrite(&original) else {
+        return Ok(false);
     };
-    let _ = unlinkat(&home, CONFIG_REWRITE, AtFlags::empty());
+    let _ = unlinkat(&home, tmp_name, AtFlags::empty());
     let mut temporary = File::from(
         openat(
             &home,
-            CONFIG_REWRITE,
+            tmp_name,
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_raw_mode(0o600),
         )
@@ -499,27 +540,27 @@ fn turn_off(tree: &Tree) -> Result<(), HostError> {
             Some(Uid::from_raw(stat.st_uid)),
             Some(Gid::from_raw(stat.st_gid)),
         )?;
-        renameat(&home, CONFIG_REWRITE, &home, CONFIG)?;
+        renameat(&home, tmp_name, &home, name)?;
         fsync(&home)
     };
     if let Err(error) = write() {
-        let _ = unlinkat(&home, CONFIG_REWRITE, AtFlags::empty());
+        let _ = unlinkat(&home, tmp_name, AtFlags::empty());
         return Err(failed(error));
     }
-    Ok(())
+    Ok(true)
 }
 
-/// `config.yaml` with managed SimpleX off, every byte but one token as it
-/// was, so Hermes' YAML reader (PyYAML) reads every other value as before;
-/// or `None` if it isn't on, or can't be turned off that way.
+/// `config.yaml` with `gateway.platforms.<platform>.enabled` off, every byte
+/// but one token as it was, so Hermes' YAML reader (PyYAML) reads every other
+/// value as before; or `None` if it isn't on, or can't be turned off that way.
 ///
-/// The token is the plain `true` of `gateway.platforms.simplex.enabled`,
+/// The token is the plain `true` of `gateway.platforms.<platform>.enabled`,
 /// on a block-mapping line of its own, the way Hermes writes its config;
 /// it becomes `false`. The edit is kept only if the edited document parses
 /// to the original with that one value changed, so a look-alike line
 /// inside a string is never the one changed.
-fn turned_off(original: &[u8]) -> Option<Vec<u8>> {
-    const PATH: [&str; 3] = ["gateway", "platforms", "simplex"];
+fn turned_off_platform(original: &[u8], platform: &str) -> Option<Vec<u8>> {
+    let path: [&str; 3] = ["gateway", "platforms", platform];
     let text = std::str::from_utf8(original).ok()?;
     let mut parents: Vec<(usize, &str)> = Vec::new();
     let mut token = None;
@@ -554,8 +595,8 @@ fn turned_off(original: &[u8]) -> Option<Vec<u8>> {
             parents.push((indent, key));
             continue;
         }
-        let under_simplex = parents.iter().map(|(_, key)| *key).eq(PATH);
-        if under_simplex && key == "enabled" && value == "true" {
+        let under_platform = parents.iter().map(|(_, key)| *key).eq(path);
+        if under_platform && key == "enabled" && value == "true" {
             if token.is_some() {
                 return None;
             }
@@ -569,7 +610,7 @@ fn turned_off(original: &[u8]) -> Option<Vec<u8>> {
     let enabled = expected
         .get_mut("gateway")?
         .get_mut("platforms")?
-        .get_mut("simplex")?
+        .get_mut(platform)?
         .get_mut("enabled")?;
     if *enabled != serde_yaml::Value::Bool(true) {
         return None;
@@ -577,6 +618,36 @@ fn turned_off(original: &[u8]) -> Option<Vec<u8>> {
     *enabled = serde_yaml::Value::Bool(false);
     let parsed: serde_yaml::Value = serde_yaml::from_str(&edited).ok()?;
     (parsed == expected).then(|| edited.into_bytes())
+}
+
+/// `.env` with any active `TELEGRAM_BOT_TOKEN=` assignment renamed to
+/// `FINITE_MOVED_TELEGRAM_BOT_TOKEN=`, leaving every other byte as it was;
+/// or `None` if no active assignment is present.
+fn disable_telegram_env(original: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(original).ok()?;
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let lead = line.len() - trimmed.len();
+        let after_export = trimmed
+            .strip_prefix("export ")
+            .map_or(trimmed, str::trim_start);
+        let key_start = line.len() - after_export.len();
+        if let Some((key, _)) = after_export.split_once('=')
+            && key.trim() == TELEGRAM_ENV
+        {
+            let key_trimmed_start = key_start + (key.len() - key.trim_start().len());
+            out.push_str(&line[..key_trimmed_start]);
+            out.push_str(MOVED_TELEGRAM_ENV);
+            out.push_str(&line[key_trimmed_start + TELEGRAM_ENV.len()..]);
+            changed = true;
+            continue;
+        }
+        let _ = lead;
+        out.push_str(line);
+    }
+    changed.then(|| out.into_bytes())
 }
 
 /// The capabilities only the seal uses: held permitted, effective only

@@ -92,8 +92,17 @@ pub fn read(tree: &Tree, kinds: &[Kind]) -> Result<Secrets, HostError> {
 
 /// `gateway.platforms.telegram.token` in `config.yaml`
 /// (finite-agentd/src/connections.rs:399-402), or `TELEGRAM_BOT_TOKEN` in
-/// the Hermes `.env`.
+/// the Hermes `.env` (or `FINITE_MOVED_TELEGRAM_BOT_TOKEN` once sealed on
+/// an earlier attempt, so retries still read it).
 fn telegram(tree: &Tree) -> Result<Option<Zeroizing<String>>, HostError> {
+    if let Some(token) = live_telegram(tree)? {
+        return Ok(Some(token));
+    }
+    dotenv(tree, "FINITE_MOVED_TELEGRAM_BOT_TOKEN")
+}
+
+/// Live Telegram token (not one already sealed in `.env`).
+fn live_telegram(tree: &Tree) -> Result<Option<Zeroizing<String>>, HostError> {
     let from_config = config(tree)?.and_then(|config| {
         let token = config
             .get("gateway")?
@@ -110,8 +119,8 @@ fn telegram(tree: &Tree) -> Result<Option<Zeroizing<String>>, HostError> {
 }
 
 /// The bot token of a connected Telegram, for the owner notice: none when
-/// the agent switched Telegram off (`enabled: false`) or has no plausible
-/// token.
+/// the agent switched Telegram off (`enabled: false`), sealed its `.env`
+/// token, or has no plausible token.
 pub(crate) fn connected_telegram(tree: &Tree) -> Result<Option<Zeroizing<String>>, HostError> {
     let switched_off = config(tree)?.is_some_and(|config| {
         config
@@ -125,7 +134,7 @@ pub(crate) fn connected_telegram(tree: &Tree) -> Result<Option<Zeroizing<String>
     if switched_off {
         return Ok(None);
     }
-    Ok(telegram(tree)?.filter(|token| plausible(token)))
+    Ok(live_telegram(tree)?.filter(|token| plausible(token)))
 }
 
 /// `OPENROUTER_API_KEY` in the Hermes `.env`
