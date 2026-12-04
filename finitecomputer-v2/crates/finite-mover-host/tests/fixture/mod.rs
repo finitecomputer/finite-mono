@@ -260,6 +260,12 @@ pub fn build() -> Fixture {
         "workspace/finite-export/finite-export-agent.zip",
         b"PK earlier export",
     );
+    // Workspace archives (FIN-487) are left out with reason `archive` so a
+    // binary archive holding a `.env` or secret cannot travel unchecked.
+    write(
+        "workspace/project-backup.zip",
+        format!("PK\x03\x04.env\x00{MARKER}-inside-archive").as_bytes(),
+    );
     write("agent/hermes-home/logs/gateway.log", b"log line\n");
     write(
         "agent/hermes-home/config.public.yaml",

@@ -196,6 +196,7 @@ fn stream_stages_exactly_its_summary_and_sizes_estimates_it() {
         ("workspace/app/dist", "build-output"),
         ("workspace/.config", "hidden-folder"),
         ("workspace/finite-export", "earlier-export"),
+        ("workspace/project-backup.zip", "archive"),
         ("agent/agentd", "agentd"),
         ("workspace/finitebrain/brain-org/.finitebrain", "cache-dir"),
         ("workspace/finitebrain/broken/.finitebrain", "cache-dir"),
@@ -988,7 +989,7 @@ fn the_forced_command_runs_only_its_operations() {
 #[ignore = "writes a 4.5 GB stage"]
 fn zip64_carries_a_file_over_4_gib_and_70k_entries() {
     let fixture = fixture::build();
-    let big = File::create(fixture.tree.join("workspace/big.img")).unwrap();
+    let big = File::create(fixture.tree.join("workspace/big.bin")).unwrap();
     big.set_len(4_500_000_000).unwrap();
     let many = fixture.tree.join("workspace/zz-many");
     std::fs::create_dir(&many).unwrap();
@@ -1006,7 +1007,7 @@ fn zip64_carries_a_file_over_4_gib_and_70k_entries() {
     let mut archive = zip::ZipArchive::new(File::open(&stage_path).unwrap()).unwrap();
     assert!(archive.len() > 70_000);
     assert_eq!(
-        archive.by_name("workspace/big.img").unwrap().size(),
+        archive.by_name("workspace/big.bin").unwrap().size(),
         4_500_000_000
     );
     let mut after = archive.by_name("workspace/zzz-after.md").unwrap();

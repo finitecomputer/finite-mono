@@ -154,6 +154,19 @@ class Export(unittest.TestCase):
         with zipfile.ZipFile(self.out) as archive:
             return sorted(archive.namelist())
 
+    def test_workspace_archives_are_left_out_with_reason(self):
+        write(self.root, "workspace/project-backup.zip", "PK\x03\x04sk-secret0123456789abcdef")
+        write(self.root, "workspace/nested/site.tar.gz", "\x1f\x8bcompressed")
+        write(self.root, "workspace/BACKUP.ZIP", "PK\x03\x04upper")
+        summary = self.export()
+        names = self.names()
+        self.assertIn("workspace/notes.md", names)
+        for path in ("workspace/project-backup.zip", "workspace/nested/site.tar.gz", "workspace/BACKUP.ZIP"):
+            self.assertNotIn(path, names)
+        left = {(item["path"], item["why"]) for item in summary["left"]}
+        for path in ("workspace/project-backup.zip", "workspace/nested/site.tar.gz", "workspace/BACKUP.ZIP"):
+            self.assertIn((path, "archive"), left)
+
     def test_a_live_database_is_copied_whole_without_its_sidecars(self):
         database = self.root / "agent/hermes-home/state.db"
         conn = sqlite3.connect(database)

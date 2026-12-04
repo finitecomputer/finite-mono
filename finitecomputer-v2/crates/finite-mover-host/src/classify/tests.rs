@@ -167,10 +167,38 @@ fn the_runtime_is_everything_else() {
             Why::EarlierExport,
             2,
         ),
+        ("workspace/project-backup.zip", Why::Archive, 2),
+        ("workspace/backups/site.tar.gz", Why::Archive, 3),
+        ("workspace/backups/BACKUP.ZIP", Why::Archive, 3),
+        ("workspace/installers/app.dmg", Why::Archive, 3),
+        ("workspace/dist-pkg/lib.whl", Why::Archive, 3),
     ] {
         assert_eq!(of(path), (Class::Runtime, why), "{path}");
         assert_eq!(depth(path), decided, "{path}");
     }
+    // Secret and cache rules still take precedence over archive rules, and
+    // non-workspace files (sites, history databases) are unaffected.
+    assert_eq!(
+        of("workspace/.ssh/keys.zip"),
+        (Class::Secret, Why::CredentialName)
+    );
+    assert_eq!(
+        of("workspace/app/node_modules/pkg/a.tgz"),
+        (Class::Cache, Why::CacheDir)
+    );
+    assert_eq!(
+        of("workspace/.config/backup.zip"),
+        (Class::Runtime, Why::HiddenFolder)
+    );
+    assert_eq!(of("sites/garden/download.zip"), (Class::Work, Why::Site));
+    assert_eq!(
+        of("agent/hermes-home/state.db"),
+        (Class::History, Why::History)
+    );
+    assert_eq!(
+        of("agent/hermes-home/memory_store.db"),
+        (Class::History, Why::History)
+    );
     // Hidden files stay: a `.gitignore` tells the import what to leave.
     assert_eq!(
         of("workspace/app/.gitignore"),
