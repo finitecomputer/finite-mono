@@ -209,6 +209,61 @@ fn work_is_the_workspace_less_caches() {
     assert_eq!(of("workspace/notes/.cache"), (Class::Work, Why::Workspace));
 }
 
+/// The chat attachment store comes whole, as the person's own files
+/// (FIN-789): a secret's name in it is still secret, and the folder
+/// itself, or a file beside it, is the runtime's.
+#[test]
+fn the_chat_attachment_store_is_work() {
+    let sha = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
+    for name in ["report.docx", "voice_note.ogg", "a.b", "tmp.pdf"] {
+        let path = format!("agent/attachments/{sha}/{name}");
+        assert_eq!(of(&path), (Class::Work, Why::ChatAttachment), "{path}");
+        assert_eq!(depth(&path), 2, "{path}");
+    }
+    assert_eq!(
+        of("agent/attachments/loose.pdf"),
+        (Class::Work, Why::ChatAttachment)
+    );
+    for (name, why) in [
+        (".env", Why::CredentialName),
+        ("server.key", Why::CredentialName),
+        ("google_token.json", Why::GoogleCredentials),
+        // as the client keeps `.env`, `.npmrc`, `.env.local`: dots trimmed
+        ("env", Why::CredentialName),
+        ("npmrc", Why::CredentialName),
+        ("env.local", Why::CredentialName),
+    ] {
+        let path = format!("agent/attachments/{sha}/{name}");
+        assert_eq!(of(&path), (Class::Secret, why), "{path}");
+    }
+    assert_eq!(
+        of(&format!("agent/attachments/{sha}/.ssh/config")).0,
+        Class::Secret
+    );
+    assert_eq!(
+        of(&format!("agent/attachments/{sha}/node_modules/x.js")),
+        (Class::Cache, Why::CacheDir)
+    );
+    // a write the client never finished: its name may hide what it is
+    for name in [".client.p12.tmp", "client.tmp", ".report.docx.tmp"] {
+        let path = format!("agent/attachments/{sha}/{name}");
+        assert_eq!(of(&path), (Class::Runtime, Why::PartialWrite), "{path}");
+        assert_eq!(depth(&path), 4, "{path}");
+    }
+    // a name the client may have cut: its extension may be gone
+    let cut = format!("{}.p", "a".repeat(124));
+    for name in [cut.as_str(), &"b".repeat(120)] {
+        let path = format!("agent/attachments/{sha}/{name}");
+        assert_eq!(of(&path), (Class::Runtime, Why::CutName), "{path}");
+    }
+    let path = format!("agent/attachments/{sha}/{}.pdf", "c".repeat(115));
+    assert_eq!(of(&path), (Class::Work, Why::ChatAttachment), "{path}");
+    // a name with its dot back is a secret's only in the store
+    assert_eq!(of("workspace/notes/env"), (Class::Work, Why::Workspace));
+    assert_eq!(of("agent/attachments"), (Class::Runtime, Why::Runtime));
+    assert_eq!(of("agent/attachments.json"), (Class::Runtime, Why::Runtime));
+}
+
 #[test]
 fn links_and_odd_names_stay_behind_and_every_brain_is_work() {
     let parts: Vec<&[u8]> = vec![b"workspace", b"link"];

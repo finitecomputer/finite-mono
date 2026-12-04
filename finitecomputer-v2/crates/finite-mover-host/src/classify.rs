@@ -15,9 +15,10 @@
 //! 3. Links, sockets and devices, and names a zip can't carry: `runtime`.
 //! 4. `history`: the allow-listed parts of the Hermes home.
 //! 5. `work`: the workspace, but its hidden folders and earlier exports;
-//!    and `sites/<slug>/`, the agent's own sites, cloned beside the tree.
-//!    Every brain working tree in it comes, whoever owns the brain, less
-//!    its `.finitebrain/` (a cache directory).
+//!    `sites/<slug>/`, the agent's own sites, cloned beside the tree; and
+//!    `agent/attachments/`, the files people and their agent sent each
+//!    other in Finite Chat (FIN-789). Every brain working tree in it comes,
+//!    whoever owns the brain, less its `.finitebrain/` (a cache directory).
 //! 6. Everything else: `runtime`.
 //!
 //! `config` is never a source path: it is the allow-listed copy that
@@ -147,6 +148,29 @@ pub enum Why {
     /// `sites/<slug>/`: a site the agent owns, cloned from Finite Sites
     /// beside the tree (the mover, and export.py's `clone_site`).
     Site,
+    /// `agent/attachments/<plaintext sha256>/<name>`: each file a person
+    /// sent their agent in Finite Chat, or it sent them, as the chat client
+    /// saved it for Hermes (finitechat-cli/src/hermes.rs:2755-2760,
+    /// finitechat-core/src/lib.rs:9220-9225). Hermes' `state.db` names its
+    /// path in the chat it came in; the importer files it beside that chat.
+    /// It is the person's file, so it is `work`: one holding a credential
+    /// is left, never redacted. The client keeps a name with its dots
+    /// trimmed (`sanitized_attachment_filename`, finitechat-core/src/lib.rs:
+    /// 11144-11165), so one that is a secret's name with its leading dot
+    /// back (`env`) is a secret's.
+    ChatAttachment,
+    /// A chat client's file it never finished writing, in the attachment
+    /// store: `.<name>.tmp` (finitechat-core/src/lib.rs:9197-9201) or
+    /// `<name>.tmp`, its extension replaced (finitechat-cli/src/hermes.rs:
+    /// 2703). Its name may hide what it holds (`.client.p12.tmp`), so it
+    /// stays, named; staff may carry one they've looked at.
+    PartialWrite,
+    /// A name in the attachment store long enough that the chat client may
+    /// have cut it (at `NAME_CUT_BYTES`, then trimmed its dots:
+    /// finitechat-core/src/lib.rs:11144-11165), losing the extension that
+    /// would say it holds a credential (`….p12`). It stays, named; staff may
+    /// carry one they've looked at.
+    CutName,
     /// The runtime: everything that is neither history, work nor cache.
     Runtime,
     /// A path the operator's overrides leave ([`crate::overrides`]).
@@ -275,6 +299,10 @@ const SECRET_SUFFIXES: [&str; 6] = [".pem", ".key", ".p12", ".pfx", ".keystore",
 /// Directories that hold credentials, by name, anywhere.
 const SECRET_DIRS: [&str; 3] = [".ssh", ".gnupg", ".aws"];
 
+/// The chat client cuts a stored attachment's name at 128 bytes, then trims
+/// its dots: a name this long may have lost its extension.
+pub const NAME_CUT_BYTES: usize = 120;
+
 /// The Hermes home's history, by top-level name: files, databases (each
 /// with its SQLite sidecars), then directories.
 const HISTORY_FILES: [&str; 1] = ["SOUL.md"];
@@ -393,6 +421,13 @@ fn secret_rule(parts: &[&[u8]]) -> Option<Verdict> {
     if secret_name(name) {
         return secret(Why::CredentialName, len);
     }
+    if len > 2
+        && parts[0] == b"agent"
+        && parts[1] == b"attachments"
+        && secret_name(&[&b"."[..], *name].concat())
+    {
+        return secret(Why::CredentialName, len);
+    }
     None
 }
 
@@ -453,6 +488,15 @@ fn allow_list(parts: &[&[u8]]) -> Verdict {
     }
     if !at(0, "agent") {
         return runtime(1);
+    }
+    if at(1, "attachments") && len > 2 {
+        if parts[len - 1].ends_with(b".tmp") {
+            return verdict(Class::Runtime, Why::PartialWrite, len);
+        }
+        if parts[len - 1].len() >= NAME_CUT_BYTES {
+            return verdict(Class::Runtime, Why::CutName, len);
+        }
+        return verdict(Class::Work, Why::ChatAttachment, 2);
     }
     if at(1, "hermes-home") && len > 2 {
         let name = parts[2];

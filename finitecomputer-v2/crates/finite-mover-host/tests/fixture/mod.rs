@@ -83,6 +83,8 @@ pub const SECRET_FILES: &[&str] = &[
     "workspace/.aws/credentials",
     "agent/agentd/status.json",
     "workspace/bots/pairing/telegram-approved.json",
+    // a `.env` sent in chat, as the chat client keeps it: its dot trimmed
+    "agent/attachments/0b5f8f0c2c4c9e59ba1d0b4fd6b0f0ee5e8c2ab3cdb1c9b5f4d7a2b1c6e3f4a5/env",
 ];
 
 /// Work text whose contents hold a credential shape: secret by content,
@@ -93,6 +95,11 @@ pub const SECRET_TEXT: &[(&str, &str)] = &[
         "my github token ghp_abcdefghij0123456789",
     ),
     ("workspace/bot.txt", TELEGRAM_TOKEN),
+    // A chat attachment is the person's file: left, never redacted.
+    (
+        "agent/attachments/7d1a54127b222502f5b79b5fb0803061152a44f92b37e23c6527baf665d4da9a/bot-notes.txt",
+        TELEGRAM_TOKEN,
+    ),
 ];
 
 /// History text holding a credential shape: staged with it redacted, as
@@ -145,7 +152,29 @@ pub const STAGED: &[(&str, &str)] = &[
     ("workspace/finitebrain/broken/page.md", "work"),
     ("workspace/app/package.json", "work"),
     ("workspace/notes/build/outline.md", "work"),
+    // The chat attachment store (FIN-789): a file the person sent, and one
+    // the agent sent, each at its plaintext's SHA-256.
+    (
+        "agent/attachments/2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae/report.docx",
+        "work",
+    ),
+    (
+        "agent/attachments/fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9/photo.jpg",
+        "work",
+    ),
 ];
+
+/// A name the chat client may have cut (its extension gone), in its store:
+/// left, named.
+pub fn cut_name() -> String {
+    format!(
+        "agent/attachments/fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9/{}.p",
+        "a".repeat(124)
+    )
+}
+
+/// A write the chat client never finished, in its store: left, named.
+pub const PARTIAL_WRITE: &str = "agent/attachments/fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9/.client.p12.tmp";
 
 pub fn build() -> Fixture {
     let dir = tempfile::Builder::new()
@@ -208,6 +237,11 @@ pub fn build() -> Fixture {
             manifest_json(folder, *manifest).as_bytes(),
         );
     }
+    write(
+        PARTIAL_WRITE,
+        format!("{MARKER}-partial-write\n").as_bytes(),
+    );
+    write(&cut_name(), format!("{MARKER}-cut-name\n").as_bytes());
     // Cache and runtime.
     write(
         "workspace/app/node_modules/pkg/index.js",
