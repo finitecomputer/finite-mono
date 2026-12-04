@@ -33,6 +33,8 @@ CANONICAL_DOCKERFILE_ANCHORS = (
     "COPY finite-skills/skills /runtime/finite-skills",
     "COPY finitechat/containers/agent/entrypoint.sh /opt/agent-entrypoint.sh",
     "COPY finitechat/containers/agent/recover_chat_boot.py /opt/recover_chat_boot.py",
+    "COPY finitechat/containers/agent/tunnel-not-allowed.sh /usr/local/bin/cloudflared",
+    "COPY finitechat/containers/agent/tunnel-not-allowed.sh /usr/local/bin/ngrok",
     "ENV FBRAIN_CONFIG_DIR=/data/agent/fbrain",
     "ENV FBRAIN_WORKING_TREE_ROOT=/data/workspace/finitebrain",
     "ENV FINITE_BRAIN_SERVER_URL=https://brain.finite.computer",
@@ -48,6 +50,7 @@ CANONICAL_WORKFLOW_ANCHORS = (
     "playwright pdf file:///tmp/probe.html /tmp/pdf-probes/probe-playwright.pdf",
     'subprocess.run(["playwright", "pdf", Path("/tmp/probe.html").resolve().as_uri(), "/tmp/pdf-probes/probe-python.pdf"], check=True)',
     'pdftotext "$pdf" - | grep -Fq "html2pdf probe"',
+    'test "$(command -v "$tunnel")" = "/usr/local/bin/$tunnel"',
 )
 
 WORKFLOW_BUILD_OR_PUBLISH = (

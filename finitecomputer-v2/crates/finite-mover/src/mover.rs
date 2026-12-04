@@ -25,13 +25,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::brain_access::{BrainAccess, NoBrainAccess};
 use crate::contract::{Command, CommandKind, Report, Reported, RosterTaken, short};
 use crate::core_cli::CoreCli;
 use crate::fleet::{Binding, Fleet, FleetError};
 use crate::hosts::HostCommands;
 use crate::migrations::MigrationsClient;
 use crate::sink::SinkError;
-use crate::stage::{PART_BYTES, StageError, StageTarget, upload_stage_with_progress};
+use crate::stage::{PART_BYTES, StageError, StageTarget, upload_stage_with_brain_access};
 
 /// How often a stage in progress says so (fragment holds one silent for 30
 /// minutes).
@@ -147,11 +148,15 @@ impl From<SinkError> for Stop {
     }
 }
 
+static NO_BRAIN_ACCESS: NoBrainAccess = NoBrainAccess;
+
 pub struct Mover<'a> {
     pub platform: &'a MigrationsClient,
     pub fleet: &'a dyn Fleet,
     pub core: &'a CoreCli,
     pub hosts: &'a HostCommands,
+    /// Optional organization Brain restricted-folder reader (FIN-902).
+    pub brain_access: &'a dyn BrainAccess,
     /// The mover's own folder: the uploader's per-agent locks, and the
     /// last `seq` given.
     pub locks: &'a Path,
@@ -174,11 +179,17 @@ impl<'a> Mover<'a> {
             fleet,
             core,
             hosts,
+            brain_access: &NO_BRAIN_ACCESS,
             locks,
             part_bytes: PART_BYTES,
             progress_every: PROGRESS_EVERY,
             seq: SeqClock::kept_in(locks.join("seq")),
         }
+    }
+
+    pub fn with_brain_access(mut self, brain_access: &'a dyn BrainAccess) -> Self {
+        self.brain_access = brain_access;
+        self
     }
 
     /// Push the whole roster, as Core has it now.
@@ -303,10 +314,10 @@ impl<'a> Mover<'a> {
             .stop(&binding)
             .map_err(|error| Stop::Failed("stop", error.to_string()))?;
         self.report(command, Report::of(&command.id, 0, "stopped"))?;
-        self.hand_off(command, &binding)?;
+        let seal_telegram = self.hand_off(command, &binding)?;
         let stream = self
             .hosts
-            .stream(&binding, &target.stage_id(), &overrides)
+            .stream(&binding, &target.stage_id(), &overrides, seal_telegram)
             .map_err(|error| Stop::Failed("stream", error.to_string()))?;
         let mut last = Instant::now();
         let mut progress = |bytes: u64, files: u64| {
@@ -324,13 +335,15 @@ impl<'a> Mover<'a> {
                 },
             );
         };
-        let (manifest, completed) = upload_stage_with_progress(
+        let (manifest, completed) = upload_stage_with_brain_access(
             self.platform,
             &target,
             stream,
             self.part_bytes,
             self.locks,
             &mut progress,
+            self.brain_access,
+            &|uids| self.fleet.user_emails(uids).map_err(|e| e.to_string()),
         )
         .map_err(|error| match error {
             StageError::Sink(sink) => Stop::from(sink),
@@ -356,9 +369,11 @@ impl<'a> Mover<'a> {
     /// secrets stay in the old agent's backup. A command no longer current
     /// stops quietly; a finite.chat that could not be reached, or answered
     /// 5xx, leaves the command for the next run, which hands them off again.
-    fn hand_off(&self, command: &Command, binding: &Binding) -> Result<(), Stop> {
+    /// Returns whether `telegram_bot_token` was handed off to Vault so the
+    /// stage can seal Telegram off on the old agent (FIN-484).
+    fn hand_off(&self, command: &Command, binding: &Binding) -> Result<bool, Stop> {
         if command.secrets.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let items = match self.hosts.secrets(binding, &command.secrets) {
             Ok(items) => items,
@@ -367,14 +382,16 @@ impl<'a> Mover<'a> {
                     "finite-mover: {}: its secrets were not read, so none were handed off: {error}",
                     command.id
                 );
-                return Ok(());
+                return Ok(false);
             }
         };
         if items.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         match self.platform.hand_off(&command.old, &command.id, &items) {
-            Ok(_) => Ok(()),
+            Ok(taken) => Ok(taken
+                .handed
+                .contains(&crate::contract::SecretKind::TelegramBotToken)),
             Err(
                 error @ SinkError::Refused {
                     status: 400..=499, ..
@@ -384,7 +401,7 @@ impl<'a> Mover<'a> {
                     "finite-mover: {}: its secrets were not handed off: {error}",
                     command.id
                 );
-                Ok(())
+                Ok(false)
             }
             Err(error) => Err(Stop::from(error)),
         }

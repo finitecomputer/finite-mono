@@ -42,6 +42,8 @@
 
   # nerdctl's rootful CNI network is declared rather than generated at first
   # launch, keeping host rebuilds reproducible and port publishing available.
+  # The Runner passes no --network, so guests actually run on nerdctl's
+  # default bridge, nerdctl0 (10.4.0.0/24), not this one (FIN-990).
   environment.etc."cni/net.d/10-finite.conflist".text = builtins.toJSON {
     cniVersion = "1.0.0";
     name = "finite";

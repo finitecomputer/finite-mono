@@ -95,8 +95,14 @@ WHYS = (
     "earlier-export",
     "archive",
     "site",
+    "chat-attachment",
+    "partial-write",
+    "cut-name",
     "runtime",
 )
+
+# The chat client cuts a stored attachment's name at 128 bytes, then trims its dots.
+NAME_CUT_BYTES = 120
 
 BUILD_DIRS = {b"dist", b"build", b"out", b"target", b"_build", b"obj", b"deps", b"vendor", b"coverage"}
 PROJECT_FILES = {
@@ -250,6 +256,9 @@ def secret_rule(parts):
         return Verdict("secret", "google-credentials", length)
     if secret_name(name):
         return Verdict("secret", "credential-name", length)
+    # The chat client keeps a name with its dots trimmed: `.env` as `env`.
+    if length > 2 and parts[0] == b"agent" and parts[1] == b"attachments" and secret_name(b"." + name):
+        return Verdict("secret", "credential-name", length)
     return None
 
 
@@ -275,6 +284,16 @@ def allow_list(parts):
         return Verdict("work", "site", 1)
     if not at(0, b"agent"):
         return runtime(1)
+    # The chat client's store of files people and their agent sent each
+    # other (FIN-789): the person's own files, so `work`.
+    if at(1, b"attachments") and length > 2:
+        # A write the client never finished: its name may hide what it is.
+        if parts[-1].endswith(b".tmp"):
+            return Verdict("runtime", "partial-write", length)
+        # A name the client may have cut at 128 bytes: its extension may be gone.
+        if len(parts[-1]) >= NAME_CUT_BYTES:
+            return Verdict("runtime", "cut-name", length)
+        return Verdict("work", "chat-attachment", 2)
     if at(1, b"hermes-home") and length > 2:
         name = parts[2]
         if length == 3:

@@ -244,6 +244,7 @@ STATUS_BUNDLE_FILES = (
     "finite_status_brain_protocol.py",
     "finite_tinfoil_status.py",
     "finite_status_tcp_security.py",
+    "finite_status_guest_tunnels.py",
     "kata_guest_probe.py",
     "kata_network_probe.py",
 )
@@ -4901,6 +4902,9 @@ def parse_args(arguments: list[str]) -> argparse.Namespace:
                       help="read host prerequisites for an isolated Kata recovery rehearsal; emits JSON")
     mode.add_argument("--tcp-security", action="store_true",
                       help="read CVE-2026-98432 packet-filter, MPTCP, and boot-persistence evidence; emits JSON")
+    mode.add_argument("--guest-tunnels", action="store_true",
+                      help="read FIN-979's guest tunnel block: its rules, unit, boot persistence,"
+                           " and tracked flows to port 7844; emits JSON")
     mode.add_argument("--runtime-route", metavar="SOURCE_MACHINE_ID",
                       help="compare one owned Kata Runtime's direct and published identity routes")
     mode.add_argument("--runtime-lifecycle", nargs=4,
@@ -5012,6 +5016,10 @@ def main(arguments: list[str] | None = None) -> None:
             from finite_status_tcp_security import collect
 
             report = collect()
+        elif options.guest_tunnels:
+            from finite_status_guest_tunnels import collect
+
+            report = collect()
         elif options.tinfoil:
             from finite_tinfoil_status import collect
 
@@ -5059,6 +5067,7 @@ def main(arguments: list[str] | None = None) -> None:
     if (
         options.json
         or options.tcp_security
+        or options.guest_tunnels
         or options.tinfoil
         or options.finite_private_usage
         or options.brain_identity

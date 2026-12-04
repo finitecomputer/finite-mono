@@ -71,7 +71,11 @@ impl Overrides {
                 if let Some(uncarriable) = uncarriable(parts, kind) {
                     return uncarriable;
                 }
-                let (class, why) = if parts[0] == b"agent" {
+                // a chat attachment is the person's file, its text never redacted
+                let attachment = parts.get(1) == Some(&&b"attachments"[..]);
+                let (class, why) = if parts[0] == b"agent" && attachment {
+                    (Class::Work, Why::ChatAttachment)
+                } else if parts[0] == b"agent" {
                     (Class::History, Why::History)
                 } else {
                     (Class::Work, Why::Workspace)
@@ -98,6 +102,8 @@ fn carriable(why: Why) -> bool {
             | Why::Archive
             | Why::CacheDir
             | Why::BuildOutput
+            | Why::PartialWrite
+            | Why::CutName
     )
 }
 
@@ -144,6 +150,33 @@ mod tests {
             classify(&parts, EntryKind::File, None),
         );
         (verdict.class, verdict.why)
+    }
+
+    /// A chat attachment held back for its name, carried once staff have
+    /// looked at it, is the person's `work`, never redacted `history`; a
+    /// secret's name in the store is never carried.
+    #[test]
+    fn a_carried_chat_attachment_stays_the_persons() {
+        let sha = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
+        let long = "a".repeat(130);
+        let [tmp, cut, env] = ["build.tmp", long.as_str(), "env"]
+            .map(|name| format!("agent/attachments/{sha}/{name}"));
+        let set = overrides(&[
+            (Override::Carry, tmp.as_str()),
+            (Override::Carry, cut.as_str()),
+            (Override::Carry, env.as_str()),
+        ]);
+        for name in ["build.tmp", long.as_str()] {
+            assert_eq!(
+                class(&set, &format!("agent/attachments/{sha}/{name}")),
+                (Class::Work, Why::ChatAttachment),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            class(&set, &format!("agent/attachments/{sha}/env")).0,
+            Class::Secret
+        );
     }
 
     #[test]

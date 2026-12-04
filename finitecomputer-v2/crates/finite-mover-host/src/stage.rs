@@ -56,13 +56,15 @@ impl Visit for Count {
 
 /// Write the stage to `out`, holding the chat store's writer lease for
 /// the whole walk. Refuses a running agent. `stage` names the stage, for
-/// the SimpleX seal ([`simplex`]); `keys` place each brain's owner.
-/// Returns the summary it wrote.
+/// the SimpleX seal ([`simplex`]); `keys` place each brain's owner;
+/// `seal_telegram` turns Telegram off on the old agent once the stage is
+/// copied and verified (FIN-484). Returns the summary it wrote.
 pub fn stream(
     tree: &Tree,
     overrides: &Overrides,
     keys: &OwnerKeys,
     stage: Option<&str>,
+    seal_telegram: bool,
     out: impl Write,
 ) -> Result<Summary, HostError> {
     let _lease = tree.take_writer_lease()?;
@@ -105,8 +107,15 @@ pub fn stream(
         Ok(seal) => Carry::carried(simplex::seal(tree, seal)?),
         Err(why) => Carry::refused(why),
     };
+    let telegram_sealed = if seal_telegram && stage_id.is_some() {
+        let _ = simplex::seal_telegram(tree)?;
+        true
+    } else {
+        false
+    };
     let mut summary = tallies.summary(tree.id().as_str());
     summary.simplex = Some(carry);
+    summary.telegram_sealed = telegram_sealed;
     let json = serde_json::to_vec_pretty(&summary).map_err(write_error)?;
     zip.entry(SUMMARY_ENTRY, 0o644, 0, json.len() as u64, &mut &json[..])
         .map_err(write_error)?;

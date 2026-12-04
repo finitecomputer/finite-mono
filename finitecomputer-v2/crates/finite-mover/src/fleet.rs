@@ -47,6 +47,10 @@ pub trait Fleet {
     fn roster(&self) -> Result<Roster, FleetError>;
     /// `old`'s binding, or `None` if Core has no runtime for it.
     fn binding(&self, old: &str) -> Result<Option<Binding>, FleetError>;
+    /// Normalized emails for Core `user_id`s (FIN-902 Brain folder readers).
+    fn user_emails(&self, _user_ids: &[String]) -> Result<BTreeMap<String, String>, FleetError> {
+        Ok(BTreeMap::new())
+    }
 }
 
 /// A fleet written out by hand or by a test: `{roster, bindings: {old: …}}`.

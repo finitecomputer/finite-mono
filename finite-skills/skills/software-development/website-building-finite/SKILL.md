@@ -22,6 +22,13 @@ rules override anything else:
 
 - publish through Finite Sites with `fsite`, never `deploy_website` or a
   Runtime port-exposure command
+- tunnels and port forwarding are not allowed on this computer: no
+  cloudflared, ngrok, localtunnel, `ssh -R`, Tailscale Funnel or the like,
+  even when a skill suggests one. What a tunnel exposes runs beside you, so
+  anyone who finds it could use your owner's accounts and spend their credit.
+  A server you start here is for your own checks. To share a static site,
+  publish it through Finite Sites; an app that needs a server can't be hosted
+  on Finite, so tell your owner and suggest hosting it elsewhere
 - keep Project Sites private by default; public sharing requires an explicit
   human decision and `--yes-public`
 - do not edit proxies, DNS, or host-level networking

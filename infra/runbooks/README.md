@@ -30,6 +30,7 @@ fresh read-only evidence establish observed state.
 | Billing support | [Stripe](stripe-billing.md) |
 | Host access | [Break-glass](break-glass.md) |
 | IPv4 TCP kernel vulnerability mitigation | [TCP IP-options guard](tcp-ip-options-guard.md) |
+| Blocking guests' Cloudflare tunnels | [Guest tunnel block](guest-tunnel-block.md) |
 
 ## Standing boundaries
 

@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! sizes   <durable_state_id> [--carry|--leave <hex path>]...
-//! stream  <durable_state_id> [--stage <stage id>] [--agent-key <hex>] [--person-key <hex>]...
+//! stream  <durable_state_id> [--stage <stage id>] [--seal-telegram]
+//!         [--agent-key <hex>] [--person-key <hex>]...
 //!         [--carry|--leave <hex path>]...
 //! secrets <durable_state_id> <kind>[,<kind>...]
 //! owner-telegram-notice <durable_state_id> --notice <notice id>   (text on stdin)
@@ -48,6 +49,8 @@ pub enum Operation {
         overrides: Overrides,
         /// The stage's id, which the SimpleX seal is named by.
         stage: Option<String>,
+        /// Turn Telegram off on the old agent after staging (FIN-484).
+        seal_telegram: bool,
         /// The keys that place each brain's owner.
         keys: OwnerKeys,
     },
@@ -80,10 +83,18 @@ pub fn parse<'a>(words: impl IntoIterator<Item = &'a str>) -> Result<Operation, 
     match op {
         "sizes" | "stream" => {
             let mut stage = None;
+            let mut seal_telegram = false;
             let mut keys = OwnerKeys::default();
             let mut overrides = Overrides::default();
             let stream = op == "stream";
             while let Some(flag) = words.next() {
+                if flag == "--seal-telegram" {
+                    if !stream || seal_telegram {
+                        return Err(usage());
+                    }
+                    seal_telegram = true;
+                    continue;
+                }
                 let value = words.next().ok_or_else(usage)?;
                 match flag {
                     // An older mover's owned brains: every brain comes now.
@@ -107,11 +118,15 @@ pub fn parse<'a>(words: impl IntoIterator<Item = &'a str>) -> Result<Operation, 
                     _ => return Err(usage()),
                 }
             }
+            if seal_telegram && stage.is_none() {
+                return Err(HostError::Usage("--seal-telegram requires --stage".into()));
+            }
             Ok(if stream {
                 Operation::Stream {
                     id,
                     overrides,
                     stage,
+                    seal_telegram,
                     keys,
                 }
             } else {
@@ -187,10 +202,19 @@ pub fn run_with(
             id,
             overrides,
             stage,
+            seal_telegram,
             keys,
         } => {
             let tree = Tree::open(work_root, id)?;
-            stage::stream(&tree, &overrides, &keys, stage.as_deref(), out).map(drop)
+            stage::stream(
+                &tree,
+                &overrides,
+                &keys,
+                stage.as_deref(),
+                seal_telegram,
+                out,
+            )
+            .map(drop)
         }
         Operation::Secrets { id, kinds } => {
             let tree = Tree::open(work_root, id)?;
@@ -235,6 +259,7 @@ mod tests {
                 id: id("runtime_1"),
                 overrides: Overrides::default(),
                 stage: None,
+                seal_telegram: false,
                 keys: OwnerKeys::default(),
             }
         );
@@ -267,6 +292,7 @@ mod tests {
                 id: id("runtime_1"),
                 overrides: Overrides::default(),
                 stage: Some("proj_a.p1.2".to_owned()),
+                seal_telegram: false,
                 keys: OwnerKeys {
                     agent: Some([10; 32]),
                     people: vec![[11; 32], [10; 32]],
@@ -299,6 +325,7 @@ mod tests {
                 id: id("runtime_1"),
                 overrides: Overrides::default(),
                 stage: Some("s1".to_owned()),
+                seal_telegram: false,
                 keys: OwnerKeys::default(),
             }
         );
@@ -351,6 +378,9 @@ mod tests {
             "stream runtime_1 --stage",
             "stream runtime_1 --stage a/b",
             "stream runtime_1 --stage s1 --stage s2",
+            "stream runtime_1 --seal-telegram",
+            "stream runtime_1 --stage s1 --seal-telegram --seal-telegram",
+            "sizes runtime_1 --seal-telegram",
             "sizes runtime_1 --stage s1",
             "secrets runtime_1",
             "secrets runtime_1 google_token",

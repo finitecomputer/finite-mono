@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use finite_mover::brain_access;
 use finite_mover::config::{Config, FleetConfig, npub};
 use finite_mover::fleet::{FileFleet, Fleet};
 use finite_mover::fleet_pg::PgFleet;
@@ -22,7 +23,7 @@ use finite_mover::migrations::MigrationsClient;
 use finite_mover::mover::Mover;
 use finite_mover::sizes::{SizesCache, measure};
 
-const USAGE: &str = "finite-mover --config <file> <npub | roster | mailbox | sizes>";
+const USAGE: &str = "finite-mover --config <file> <npub | roster | mailbox | sizes> | finite-mover brain-access <db> [<brain_id>...]";
 
 fn main() -> ExitCode {
     match run() {
@@ -36,7 +37,18 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() != Some("--config") {
+    let first = args.next().ok_or(USAGE)?;
+    if first == "brain-access" {
+        let db = PathBuf::from(args.next().ok_or(USAGE)?);
+        let ids: Vec<String> = args.collect();
+        let restricted = brain_access::read_db(&db, &ids).map_err(|e| e.to_string())?;
+        println!(
+            "{}",
+            serde_json::to_string(&restricted).expect("restricted brains serialize")
+        );
+        return Ok(());
+    }
+    if first != "--config" {
         return Err(USAGE.into());
     }
     let path = PathBuf::from(args.next().ok_or(USAGE)?);
@@ -64,7 +76,9 @@ fn run() -> Result<(), String> {
     };
     let core = config.core();
     let hosts = config.hosts();
-    let mover = Mover::new(&platform, fleet.as_ref(), &core, &hosts, &config.locks);
+    let brains = config.brain_access();
+    let mover = Mover::new(&platform, fleet.as_ref(), &core, &hosts, &config.locks)
+        .with_brain_access(brains.as_ref());
     match operation.as_str() {
         "roster" => {
             let taken = mover.push_roster().map_err(|error| error.to_string())?;

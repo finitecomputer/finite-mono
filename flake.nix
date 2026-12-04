@@ -560,6 +560,10 @@
         finitePackages = finitePackagesLinux;
       };
 
+      checks.x86_64-linux.guest-tunnel-block = import ./infra/nixos/tests/guest-tunnel-block.nix {
+        nixpkgs = nixpkgs-lat3;
+      };
+
       checks.x86_64-linux.lat7-storage-boot = import ./infra/nixos/tests/lat7-storage-boot.nix {
         nixpkgs = nixpkgs-lat3;
         inherit disko;

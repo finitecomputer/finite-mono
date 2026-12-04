@@ -94,6 +94,8 @@ in
     # FIN-463's read-only forced-command account; creates nothing until the
     # mover's key is set.
     ./finite-mover-host.nix
+    # FIN-979's guest tunnel block; changes nothing until it is enabled.
+    ./guest-tunnel-block.nix
   ];
 
   options.finite.kataRunnerHost = {
@@ -155,5 +157,9 @@ in
     systemd.services.finite-saas-runner.serviceConfig.EnvironmentFile = lib.mkBefore [
       "/etc/finite/runner-shared.env"
     ];
+
+    # Enabled per FIN-979 / FIN-981 cutoff authorization. Runbook (including
+    # before/after checks and rollback): infra/runbooks/guest-tunnel-block.md.
+    finite.guestTunnelBlock.enable = true;
   };
 }
