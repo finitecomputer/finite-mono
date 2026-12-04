@@ -90,6 +90,15 @@ let
       -- ${cfg.corePackage}/bin/finite-saas-core "$@"
   '';
 
+  # Narrow read-only Brain folder-access helper (FIN-902): finite-brain-app
+  # runs as a DynamicUser under /var/lib/private/finitebrain, so this wrapper
+  # runs only `finite-mover brain-access <db> <brain_id>...` (SQLite read-only)
+  # and never exposes the database file directly.
+  brainAccessWrapper = pkgs.writeShellScript "finite-mover-brain-access" ''
+    set -eu
+    exec ${cfg.package}/bin/finite-mover brain-access ${lib.escapeShellArg cfg.brainDb} "$@"
+  '';
+
   ssh = [
     "${pkgs.openssh}/bin/ssh"
     "-i"
@@ -122,6 +131,13 @@ let
     };
     hosts = lib.mapAttrs (_: host: ssh ++ [ "finite-mover@${host.address}" ]) cfg.hosts;
     overrides = "${stateDir}/overrides.json";
+  }
+  // lib.optionalAttrs (cfg.brainDb != null) {
+    brain_access = [
+      "${config.security.wrapperDir}/sudo"
+      "-n"
+      "${brainAccessWrapper}"
+    ];
   };
 
   roleSql = "${cfg.package}/share/finite-mover/core-role.sql";
@@ -221,6 +237,12 @@ in
       type = lib.types.str;
       default = "finite_core";
       description = "Core's database, which the finite_mover role reads.";
+    };
+    brainDb = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/var/lib/private/finitebrain/finite-brain.sqlite3";
+      description = "Optional path to finite-brain's SQLite database for reading restricted organization Brain folder audience (FIN-902).";
     };
     core = {
       adminEmail = lib.mkOption {
@@ -372,10 +394,17 @@ in
       {
         users = [ "finite-mover" ];
         runAs = "root";
-        commands = map (subcommand: {
-          command = "${coreWrapper} ${subcommand} *";
-          options = [ "NOPASSWD" ];
-        }) subcommands;
+        commands =
+          map (subcommand: {
+            command = "${coreWrapper} ${subcommand} *";
+            options = [ "NOPASSWD" ];
+          }) subcommands
+          ++ lib.optionals (cfg.brainDb != null) [
+            {
+              command = "${brainAccessWrapper} *";
+              options = [ "NOPASSWD" ];
+            }
+          ];
       }
     ];
 

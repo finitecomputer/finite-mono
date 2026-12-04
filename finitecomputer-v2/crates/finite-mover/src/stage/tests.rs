@@ -24,6 +24,7 @@ fn a_long_left_list_is_cut_to_fit_the_manifest() {
             .collect(),
         left_more: Some(5),
         simplex: false,
+        restricted_folders: Vec::new(),
     };
     fit_manifest(&mut manifest, vec![3; MANIFEST_LEFT_MAX]);
     let body = serde_json::to_vec(&manifest).unwrap();
@@ -48,6 +49,7 @@ fn nothing_left_behind_has_no_left_fields() {
         left: Vec::new(),
         left_more: None,
         simplex: false,
+        restricted_folders: Vec::new(),
     };
     assert_eq!(
         serde_json::to_value(&manifest).unwrap(),
@@ -303,5 +305,118 @@ fn a_stage_carrying_a_simplex_chat_says_so_in_its_manifest() {
             .unwrap()
             .get("simplex")
             .is_none()
+    );
+}
+
+#[test]
+fn a_stage_with_restricted_org_brain_folders_records_them_in_its_manifest() {
+    use crate::brain_access::{RestrictedFolder, SqliteBrainAccess};
+    use finite_mover_host::zip64::ZipStream;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("finite-brain.sqlite3");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        r#"
+        CREATE TABLE brains (id TEXT PRIMARY KEY, kind TEXT NOT NULL);
+        CREATE TABLE brain_members (brain_id TEXT NOT NULL, user_id TEXT NOT NULL);
+        CREATE TABLE folders (brain_id TEXT NOT NULL, id TEXT NOT NULL, path TEXT NOT NULL, role TEXT NOT NULL, access TEXT NOT NULL);
+        CREATE TABLE folder_access (brain_id TEXT NOT NULL, folder_id TEXT NOT NULL, user_id TEXT NOT NULL);
+        INSERT INTO brains VALUES ('brain_team', 'organization');
+        INSERT INTO brain_members VALUES ('brain_team', 'u1'), ('brain_team', 'u2'), ('brain_team', 'u3');
+        INSERT INTO folders VALUES ('brain_team', 'f1', 'General', 'general', 'restricted');
+        INSERT INTO folder_access VALUES ('brain_team', 'f1', 'u1'), ('brain_team', 'f1', 'u2'), ('brain_team', 'f1', 'u3');
+        INSERT INTO folders VALUES ('brain_team', 'f2', 'Field Notes', 'folder', 'restricted');
+        INSERT INTO folder_access VALUES ('brain_team', 'f2', 'u1'), ('brain_team', 'f2', 'u2');
+        INSERT INTO folders VALUES ('brain_team', 'f3', 'Board', 'folder', 'admin_only');
+        INSERT INTO folder_access VALUES ('brain_team', 'f3', 'u3');
+        "#,
+    )
+    .unwrap();
+
+    let summary = br#"{"left":[],"left_more":{"files":0,"bytes":0}}"#;
+    let mut stream = ZipStream::new(Vec::new());
+    for (name, bytes) in [
+        ("workspace/finitebrain/brain_team.json", b"{}" as &[u8]),
+        ("workspace/finitebrain/brain_team/Field Notes/a.md", b"# a"),
+        (SUMMARY_ENTRY, summary),
+    ] {
+        stream
+            .entry(name, 0o644, 0, bytes.len() as u64, &mut &bytes[..])
+            .unwrap();
+    }
+    let bytes = stream.finish().unwrap();
+    let target = StageTarget::new(Phase::P1, "proj_1", 1).unwrap();
+    let sink = Keeps::default();
+    let access = SqliteBrainAccess { db: db.clone() };
+    let emails = BTreeMap::from([
+        ("u1".to_string(), "alice@team.test".to_string()),
+        ("u2".to_string(), "bob@team.test".to_string()),
+        ("u3".to_string(), "admin@team.test".to_string()),
+    ]);
+    let asked_uids = std::sync::Mutex::new(Vec::<String>::new());
+    upload_stage_with_brain_access(
+        &sink,
+        &target,
+        &bytes[..],
+        PART_BYTES_MIN,
+        dir.path(),
+        &mut |_, _| {},
+        &access,
+        &|uids| {
+            *asked_uids.lock().unwrap() = uids.to_vec();
+            Ok(emails.clone())
+        },
+    )
+    .unwrap();
+    let manifest = sink.manifest.lock().unwrap().take().unwrap();
+    assert_eq!(manifest.restricted_folders.len(), 1);
+    assert_eq!(manifest.restricted_folders[0].brain, "brain_team");
+    assert_eq!(manifest.restricted_folders[0].members, 3);
+    assert_eq!(
+        manifest.restricted_folders[0].folders,
+        vec![RestrictedFolder {
+            path: "Field Notes".into(),
+            access: "restricted".into(),
+            readers: vec!["alice@team.test".into(), "bob@team.test".into()],
+        }]
+    );
+    assert_eq!(
+        *asked_uids.lock().unwrap(),
+        vec!["u1".to_string(), "u2".to_string()],
+        "un-staged admin_only folder readers are never resolved or leaked"
+    );
+
+    // When a staged Brain holds no restricted folders at all (only an un-staged
+    // admin_only folder exists in the DB), the Brain is omitted entirely.
+    let mut stream2 = ZipStream::new(Vec::new());
+    for (name, bytes) in [
+        ("workspace/finitebrain/brain_team.json", b"{}" as &[u8]),
+        ("workspace/finitebrain/brain_team/General/hi.md", b"# hi"),
+        (SUMMARY_ENTRY, summary),
+    ] {
+        stream2
+            .entry(name, 0o644, 0, bytes.len() as u64, &mut &bytes[..])
+            .unwrap();
+    }
+    let bytes2 = stream2.finish().unwrap();
+    let target2 = StageTarget::new(Phase::P1, "proj_2", 1).unwrap();
+    let sink2 = Keeps::default();
+    let access2 = SqliteBrainAccess { db };
+    upload_stage_with_brain_access(
+        &sink2,
+        &target2,
+        &bytes2[..],
+        PART_BYTES_MIN,
+        dir.path(),
+        &mut |_, _| {},
+        &access2,
+        &|_| Ok(emails.clone()),
+    )
+    .unwrap();
+    let manifest2 = sink2.manifest.lock().unwrap().take().unwrap();
+    assert!(
+        manifest2.restricted_folders.is_empty(),
+        "brain with no staged restricted folders must be omitted"
     );
 }

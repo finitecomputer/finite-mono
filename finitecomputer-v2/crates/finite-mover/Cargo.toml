@@ -16,6 +16,7 @@ hex.workspace = true
 # The mover key's npub (`finite-mover npub`).
 nostr.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true
 # Stops a stuck child's whole process group (src/child.rs).
 rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true

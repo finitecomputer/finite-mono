@@ -147,6 +147,7 @@ in
     enable = true;
     finiteChat = "https://finite.chat";
     timers.enable = true;
+    brainDb = "/var/lib/private/finitebrain/finite-brain.sqlite3";
     core = {
       adminEmail = "austin@finite.vip";
       adminWorkosUserId = "user_01KSNFQE5SSD07EMMKN9GV1H2S";

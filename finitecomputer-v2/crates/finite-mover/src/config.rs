@@ -29,6 +29,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use crate::brain_access::{BrainAccess, CommandBrainAccess, NoBrainAccess, SqliteBrainAccess};
 use crate::core_cli::{CORE_MARGIN, CoreCli};
 use crate::hosts::{HOST_IDLE, HostCommands};
 
@@ -44,6 +45,12 @@ pub struct Config {
     pub hosts: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub overrides: Option<PathBuf>,
+    /// Direct path to `finite-brain.sqlite3` (read-only), for tests and local runs (FIN-902).
+    #[serde(default)]
+    pub brain_db: Option<PathBuf>,
+    /// Narrow read-only helper command on lat-2 (`sudo -n finite-mover-brain-access`) (FIN-902).
+    #[serde(default)]
+    pub brain_access: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,6 +153,18 @@ impl Config {
             hosts: self.hosts.clone(),
             idle: HOST_IDLE,
             overrides: self.overrides.clone(),
+        }
+    }
+
+    pub fn brain_access(&self) -> Box<dyn BrainAccess> {
+        if let Some(program) = &self.brain_access {
+            Box::new(CommandBrainAccess {
+                program: program.clone(),
+            })
+        } else if let Some(db) = &self.brain_db {
+            Box::new(SqliteBrainAccess { db: db.clone() })
+        } else {
+            Box::new(NoBrainAccess)
         }
     }
 }

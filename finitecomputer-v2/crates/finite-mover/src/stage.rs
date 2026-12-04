@@ -30,7 +30,7 @@
 //!   unread out, wherever it falls. Then `complete` makes the zip whole and
 //!   writes `manifest.json` last.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -40,6 +40,10 @@ use finite_mover_host::stage::SUMMARY_ENTRY;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::brain_access::{
+    BrainAccess, BrainAccessError, NoBrainAccess, RestrictedBrain, brain_folders_in_entries,
+    brain_ids_in_entries, filter_staged_folders, reader_ids, resolve_readers,
+};
 use crate::sink::{Completed, Part, SinkError, StageSink};
 use crate::zip_scan::{ScanError, Scanned, Scanner};
 use crate::zip_tail::{self, Tail, TailError};
@@ -144,6 +148,10 @@ pub struct Manifest {
     /// finite.chat makes their comped seat always-on, which SimpleX needs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub simplex: bool,
+    /// Restricted folders in organization Brains staged here (FIN-902),
+    /// read from the old Brain database on lat-2. Omitted when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restricted_folders: Vec<RestrictedBrain>,
 }
 
 /// One path that stayed behind: a file, or a directory that stayed whole.
@@ -189,6 +197,14 @@ pub enum StageError {
     Busy,
     #[error("the stage lock could not be taken: {0}")]
     Lock(io::Error),
+    #[error("could not read Brain folder permissions: {0}")]
+    BrainAccess(String),
+}
+
+impl From<BrainAccessError> for StageError {
+    fn from(error: BrainAccessError) -> Self {
+        StageError::BrainAccess(error.to_string())
+    }
 }
 
 impl From<ScanError> for StageError {
@@ -231,6 +247,36 @@ pub fn upload_stage_with_progress(
     locks: &Path,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(Manifest, Completed), StageError> {
+    upload_stage_with_brain_access(
+        sink,
+        target,
+        stream,
+        part_bytes,
+        locks,
+        progress,
+        &NoBrainAccess,
+        &|_| Ok(std::collections::BTreeMap::new()),
+    )
+}
+
+/// Resolves user IDs from finite-brain's `folder_access` to normalized emails.
+pub type EmailResolver<'a> =
+    &'a dyn Fn(&[String]) -> Result<std::collections::BTreeMap<String, String>, String>;
+
+/// `upload_stage_with_progress`, enriching `manifest.json` with restricted
+/// organization Brain folder metadata from `brain_access` and reader emails
+/// from `resolve_emails` (FIN-902).
+#[allow(clippy::too_many_arguments)]
+pub fn upload_stage_with_brain_access(
+    sink: &impl StageSink,
+    target: &StageTarget,
+    stream: impl Read,
+    part_bytes: usize,
+    locks: &Path,
+    progress: &mut dyn FnMut(u64, u64),
+    brain_access: &dyn BrainAccess,
+    resolve_emails: EmailResolver<'_>,
+) -> Result<(Manifest, Completed), StageError> {
     assert!(
         (PART_BYTES_MIN..=PART_BYTES).contains(&part_bytes),
         "parts are 5 to 64 MiB"
@@ -238,6 +284,18 @@ pub fn upload_stage_with_progress(
     let _held = lock(locks, target)?;
     let stage = target.stage_id();
     let (sent, summary) = send_parts(sink, &stage, stream, part_bytes, progress)?;
+    let mut restricted_folders = if summary.brains.is_empty() {
+        Vec::new()
+    } else {
+        let mut folders = brain_access.restricted(&summary.brains)?;
+        filter_staged_folders(&mut folders, &summary.brain_folders);
+        folders
+    };
+    let uids = reader_ids(&restricted_folders);
+    if !uids.is_empty() {
+        let emails = resolve_emails(&uids).map_err(StageError::BrainAccess)?;
+        resolve_readers(&mut restricted_folders, &emails);
+    }
     let mut manifest = Manifest {
         format: MANIFEST_FORMAT.to_string(),
         old: target.old.clone(),
@@ -251,6 +309,7 @@ pub fn upload_stage_with_progress(
         left: summary.left,
         left_more: (summary.left_more > 0).then_some(summary.left_more),
         simplex: summary.simplex,
+        restricted_folders,
     };
     fit_manifest(&mut manifest, summary.left_files);
     let completed = sink.complete(&stage, &manifest)?;
@@ -426,6 +485,8 @@ struct CheckedSummary {
     left_files: Vec<u64>,
     left_more: u64,
     simplex: bool,
+    brains: Vec<String>,
+    brain_folders: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The end: the central directory lists exactly what streamed past (every
@@ -481,6 +542,8 @@ fn check(sent: &Sent) -> Result<CheckedSummary, StageError> {
         left_files,
         left_more,
         simplex: entries.iter().any(|entry| entry.name == SIMPLEX_ENTRY),
+        brains: brain_ids_in_entries(&entries),
+        brain_folders: brain_folders_in_entries(&entries),
     })
 }
 
