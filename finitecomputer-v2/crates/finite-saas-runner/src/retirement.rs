@@ -261,7 +261,12 @@ pub fn create_recovery_zip(
                     )?;
                 }
                 RecoveryEntryKind::File => {
-                    zip.start_file(archive_name, options.unix_permissions(entry.mode))?;
+                    zip.start_file(
+                        archive_name,
+                        options
+                            .unix_permissions(entry.mode)
+                            .large_file(needs_zip64_file(entry.size)),
+                    )?;
                     let mut input = File::open(data_root.join(path_from_manifest(&entry.path)?))?;
                     std::io::copy(&mut input, &mut zip)?;
                 }
@@ -442,6 +447,13 @@ pub fn restore_recovery_zip(
     }
     File::open(target)?.sync_all()?;
     Ok(verified)
+}
+
+/// Files at or above the 32-bit ZIP size limit require ZIP64 local headers
+/// (`SimpleFileOptions::large_file(true)`), or `zip::ZipWriter` aborts with
+/// `"Large file option has not been set"`.
+fn needs_zip64_file(size: u64) -> bool {
+    size >= u64::from(u32::MAX)
 }
 
 fn validate_manifest(
@@ -1257,5 +1269,47 @@ mod tests {
                 .to_string()
                 .contains("unsupported source file kind")
         );
+    }
+
+    #[test]
+    fn zip64_threshold_matches_u32_max() {
+        assert!(!needs_zip64_file(0));
+        assert!(!needs_zip64_file(u64::from(u32::MAX) - 1));
+        assert!(needs_zip64_file(u64::from(u32::MAX)));
+        assert!(needs_zip64_file(u64::from(u32::MAX) + 1));
+    }
+
+    /// A durable state containing a single file over 4 GiB (e.g. a legacy
+    /// `source-home.tar`) plus a trailing file past the 4 GiB ZIP offset must
+    /// archive and verify cleanly with ZIP64 enabled.
+    #[test]
+    #[ignore = "writes a >4 GiB recovery zip"]
+    fn recovery_zip_handles_files_over_4_gib() {
+        let temp = tempdir().unwrap();
+        let source = temp.path().join("source");
+        let workspace = source.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let big_size = u64::from(u32::MAX) + 65_536;
+        let big = File::create(workspace.join("source-home.tar")).unwrap();
+        big.set_len(big_size).unwrap();
+        fs::write(workspace.join("zzz-after.txt"), b"after the 4 GiB file").unwrap();
+
+        let archive = temp.path().join("retirement.zip");
+        let created = create_recovery_zip(&source, &archive, &context()).unwrap();
+        assert_eq!(created.manifest.file_count, 2);
+        assert_eq!(created.manifest.total_file_bytes, big_size + 20);
+
+        let mut zip = ZipArchive::new(File::open(&archive).unwrap()).unwrap();
+        assert_eq!(
+            zip.by_name("data/workspace/source-home.tar")
+                .unwrap()
+                .size(),
+            big_size
+        );
+        let mut after = zip.by_name("data/workspace/zzz-after.txt").unwrap();
+        assert!(after.data_start() > u64::from(u32::MAX));
+        let mut text = String::new();
+        after.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "after the 4 GiB file");
     }
 }
