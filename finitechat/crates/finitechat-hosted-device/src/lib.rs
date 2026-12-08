@@ -102,11 +102,15 @@ pub struct HostedDeviceConfig {
     pub api_token: String,
 }
 
+type RuntimeOpenHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Clone)]
 struct HostedDeviceState {
     config: HostedDeviceConfig,
     runtimes: Arc<Mutex<HashMap<String, Arc<FiniteChatRuntime>>>>,
+    runtime_open_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     agent_binding_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    on_runtime_open: Option<RuntimeOpenHook>,
     fail_final_agent_binding_persists: Arc<AtomicUsize>,
     fail_profile_bootstrap_room_creates_after_server_acceptance: Arc<AtomicUsize>,
     fail_profile_bootstrap_submits_after_device_save: Arc<AtomicUsize>,
@@ -160,13 +164,48 @@ impl HostedDeviceState {
         ))
     }
 
-    fn runtime_for(&self, user_id: &str) -> Result<Arc<FiniteChatRuntime>, HostedDeviceError> {
-        let mut runtimes = self
+    fn cached_runtime(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<Arc<FiniteChatRuntime>>, HostedDeviceError> {
+        let runtimes = self
             .runtimes
             .lock()
             .map_err(|_| HostedDeviceError::LockPoisoned)?;
-        if let Some(runtime) = runtimes.get(user_id) {
-            return Ok(Arc::clone(runtime));
+        Ok(runtimes.get(user_id).map(Arc::clone))
+    }
+
+    fn runtime_open_lock(&self, user_id: &str) -> Result<Arc<Mutex<()>>, HostedDeviceError> {
+        let mut locks = self
+            .runtime_open_locks
+            .lock()
+            .map_err(|_| HostedDeviceError::LockPoisoned)?;
+        Ok(Arc::clone(
+            locks
+                .entry(user_id.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        ))
+    }
+
+    /// Blocking runtime lookup/open. Callers on Tokio async worker threads
+    /// should use [`Self::runtime_for_async`] so cold opens run on the
+    /// blocking pool instead of stalling the async executor.
+    fn runtime_for(&self, user_id: &str) -> Result<Arc<FiniteChatRuntime>, HostedDeviceError> {
+        if let Some(runtime) = self.cached_runtime(user_id)? {
+            return Ok(runtime);
+        }
+
+        let open_lock = self.runtime_open_lock(user_id)?;
+        let _open_guard = open_lock
+            .lock()
+            .map_err(|_| HostedDeviceError::LockPoisoned)?;
+
+        if let Some(runtime) = self.cached_runtime(user_id)? {
+            return Ok(runtime);
+        }
+
+        if let Some(hook) = &self.on_runtime_open {
+            hook(user_id);
         }
 
         let user_root = self.user_root(user_id);
@@ -191,8 +230,27 @@ impl HostedDeviceState {
             account_secret_hex: Some(account_secret_hex),
             now_unix_seconds: None,
         })?;
+
+        let mut runtimes = self
+            .runtimes
+            .lock()
+            .map_err(|_| HostedDeviceError::LockPoisoned)?;
         runtimes.insert(user_id.to_owned(), Arc::clone(&runtime));
         Ok(runtime)
+    }
+
+    async fn runtime_for_async(
+        &self,
+        user_id: &str,
+    ) -> Result<Arc<FiniteChatRuntime>, HostedDeviceError> {
+        if let Some(runtime) = self.cached_runtime(user_id)? {
+            return Ok(runtime);
+        }
+        let state = self.clone();
+        let user_id = user_id.to_owned();
+        tokio::task::spawn_blocking(move || state.runtime_for(&user_id))
+            .await
+            .map_err(|error| HostedDeviceError::Task(error.to_string()))?
     }
 }
 
@@ -330,7 +388,18 @@ struct HealthResponse {
 }
 
 pub fn app(config: HostedDeviceConfig) -> Router {
-    app_with_test_options(config, 0, 0, 0)
+    app_with_test_options(config, 0, 0, 0, None)
+}
+
+/// Test seam for proving `/healthz`, cached users, and other uncached users
+/// do not block while one user's cold open is in progress. Production always
+/// calls [`app`].
+#[doc(hidden)]
+pub fn app_with_runtime_open_hook(
+    config: HostedDeviceConfig,
+    on_runtime_open: Arc<dyn Fn(&str) + Send + Sync>,
+) -> Router {
+    app_with_test_options(config, 0, 0, 0, Some(on_runtime_open))
 }
 
 /// Test seam for proving recovery when the final binding write fails after its
@@ -340,7 +409,7 @@ pub fn app_with_final_agent_binding_persist_failures(
     config: HostedDeviceConfig,
     failure_count: usize,
 ) -> Router {
-    app_with_test_options(config, failure_count, 0, 0)
+    app_with_test_options(config, failure_count, 0, 0, None)
 }
 
 /// Test seam for proving recovery after the server accepted the exact Room
@@ -350,7 +419,7 @@ pub fn app_with_profile_bootstrap_room_create_failures(
     config: HostedDeviceConfig,
     failure_count: usize,
 ) -> Router {
-    app_with_test_options(config, 0, failure_count, 0)
+    app_with_test_options(config, 0, failure_count, 0, None)
 }
 
 /// Test seam for proving recovery after pending MLS state is durable but the
@@ -360,7 +429,7 @@ pub fn app_with_profile_bootstrap_submit_failures(
     config: HostedDeviceConfig,
     failure_count: usize,
 ) -> Router {
-    app_with_test_options(config, 0, 0, failure_count)
+    app_with_test_options(config, 0, 0, failure_count, None)
 }
 
 fn app_with_test_options(
@@ -368,11 +437,14 @@ fn app_with_test_options(
     fail_final_agent_binding_persists: usize,
     fail_profile_bootstrap_room_creates_after_server_acceptance: usize,
     fail_profile_bootstrap_submits_after_device_save: usize,
+    on_runtime_open: Option<RuntimeOpenHook>,
 ) -> Router {
     let state = HostedDeviceState {
         config,
         runtimes: Arc::new(Mutex::new(HashMap::new())),
+        runtime_open_locks: Arc::new(Mutex::new(HashMap::new())),
         agent_binding_locks: Arc::new(Mutex::new(HashMap::new())),
+        on_runtime_open,
         fail_final_agent_binding_persists: Arc::new(AtomicUsize::new(
             fail_final_agent_binding_persists,
         )),
@@ -462,7 +534,7 @@ async fn dispatch_runtime_command(
     Json(input): Json<HostedRuntimeCommandRequest>,
 ) -> Result<Json<HostedRuntimeCommandResponse>, HostedDeviceError> {
     let user_id = authorized_user(&state, &headers)?;
-    let runtime = state.runtime_for(&user_id)?;
+    let runtime = state.runtime_for_async(&user_id).await?;
     let response = tokio::task::spawn_blocking(move || send_runtime_command(&runtime, input))
         .await
         .map_err(|error| HostedDeviceError::Task(error.to_string()))??;
@@ -668,7 +740,7 @@ async fn app_state(
     headers: HeaderMap,
 ) -> Result<Json<AppState>, HostedDeviceError> {
     let user_id = authorized_user(&state, &headers)?;
-    let runtime = state.runtime_for(&user_id)?;
+    let runtime = state.runtime_for_async(&user_id).await?;
     Ok(Json(redacted_state(read_app_view(runtime, view).await?)))
 }
 
@@ -2004,7 +2076,7 @@ async fn dispatch_action(
 ) -> Result<Json<AppState>, HostedDeviceError> {
     let user_id = authorized_user(&state, &headers)?;
     let requester_context = requester_context_from_headers(&headers)?;
-    let runtime = state.runtime_for(&user_id)?;
+    let runtime = state.runtime_for_async(&user_id).await?;
     let next = tokio::task::spawn_blocking(move || match requester_context {
         Some((email, assertion)) => {
             runtime.dispatch_and_wait_with_requester_context(action, email, assertion)
@@ -2094,7 +2166,7 @@ async fn upload_profile_image(
         ));
     }
 
-    let runtime = state.runtime_for(&user_id)?;
+    let runtime = state.runtime_for_async(&user_id).await?;
     let next = tokio::task::spawn_blocking(move || {
         runtime.dispatch_and_wait(AppAction::UploadImage {
             bytes: body.to_vec(),
@@ -2252,7 +2324,7 @@ async fn upload_attachments(
         _ => unreachable!("paired attachment route fields were validated"),
     };
 
-    let runtime = state.runtime_for(&user_id)?;
+    let runtime = state.runtime_for_async(&user_id).await?;
     let next = tokio::task::spawn_blocking(move || runtime.dispatch_and_wait(action))
         .await
         .map_err(|error| HostedDeviceError::Task(error.to_string()))??;
@@ -2369,7 +2441,7 @@ async fn download_attachment(
     headers: HeaderMap,
 ) -> Result<Response, HostedDeviceError> {
     let user_id = authorized_user(&state, &headers)?;
-    let runtime = state.runtime_for(&user_id)?;
+    let runtime = state.runtime_for_async(&user_id).await?;
     let initial_state = runtime.state()?;
     let mut attachment =
         attachment_from_state(&initial_state, &room_id, &message_id, &attachment_id)
@@ -2552,7 +2624,7 @@ async fn app_updates(
     headers: HeaderMap,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, HostedDeviceError> {
     let user_id = authorized_user(&state, &headers)?;
-    let runtime = state.runtime_for(&user_id)?;
+    let runtime = state.runtime_for_async(&user_id).await?;
     // Flush a state event immediately. Waiting for the first remote update (or
     // the SSE keepalive interval) makes a healthy idle Device look disconnected
     // every time the dashboard opens or reconnects.

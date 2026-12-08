@@ -11,7 +11,7 @@ use finitechat_hosted_device::{
     HostedDeviceConfig, MAX_HOSTED_ATTACHMENT_BYTES, MAX_HOSTED_ATTACHMENTS_PER_MESSAGE,
     MAX_HOSTED_MULTIPART_BODY_BYTES, WORKOS_USER_HEADER, app,
     app_with_final_agent_binding_persist_failures, app_with_profile_bootstrap_room_create_failures,
-    app_with_profile_bootstrap_submit_failures,
+    app_with_profile_bootstrap_submit_failures, app_with_runtime_open_hook,
 };
 use finitechat_proto::{
     DecryptedApplicationEventV1, DurableAppEventKind, RuntimeCommandJsonPayloadV1,
@@ -2348,4 +2348,129 @@ fn test_now_unix_seconds() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs()
+}
+
+#[tokio::test]
+async fn cold_open_does_not_block_healthz_cached_users_other_users_and_coalesces_same_user() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    let root = TempDir::new().unwrap();
+    let (entered_tx, entered_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let entered_tx = Mutex::new(entered_tx);
+    let release_rx = Mutex::new(release_rx);
+    let user_b_opens = Arc::new(AtomicUsize::new(0));
+    let user_b_opens_hook = Arc::clone(&user_b_opens);
+
+    let router = app_with_runtime_open_hook(
+        HostedDeviceConfig {
+            data_root: root.path().to_path_buf(),
+            server_url: "http://127.0.0.1:9".to_owned(),
+            public_url: PUBLIC_SERVER_URL.to_owned(),
+            api_token: TOKEN.to_owned(),
+        },
+        Arc::new(move |user_id| {
+            if user_id == "user_b_slow" {
+                user_b_opens_hook.fetch_add(1, Ordering::SeqCst);
+                let _ = entered_tx.lock().unwrap().send(());
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
+            }
+        }),
+    );
+
+    // Warm User A so it is cached before User B begins a slow cold open.
+    let user_a_initial = state_for(router.clone(), "user_a_cached").await;
+    assert_eq!(user_a_initial["identity"]["device_id"], "hosted-web");
+
+    // Start two concurrent cold-open requests for User B.
+    let user_b_first = tokio::spawn({
+        let router = router.clone();
+        async move { state_for(router, "user_b_slow").await }
+    });
+
+    // Wait until the first User B open is inside the critical section.
+    tokio::task::spawn_blocking(move || {
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("user_b_slow open hook did not fire");
+    })
+    .await
+    .unwrap();
+
+    let user_b_second = tokio::spawn({
+        let router = router.clone();
+        async move { state_for(router, "user_b_slow").await }
+    });
+
+    // While User B is mid-open, /healthz must return immediately without blocking.
+    let health_resp = tokio::time::timeout(
+        Duration::from_secs(2),
+        router
+            .clone()
+            .oneshot(Request::get("/healthz").body(Body::empty()).unwrap()),
+    )
+    .await
+    .expect("/healthz blocked during another user's cold open")
+    .unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
+    let health_body: Value =
+        serde_json::from_slice(&health_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(health_body["status"], "ok");
+    assert_eq!(health_body["cached_devices"], 1);
+
+    // Cached User A must also return immediately without blocking.
+    let user_a_during = tokio::time::timeout(
+        Duration::from_secs(2),
+        state_for(router.clone(), "user_a_cached"),
+    )
+    .await
+    .expect("cached user request blocked during another user's cold open");
+    assert_eq!(
+        user_a_during["identity"]["account_id"],
+        user_a_initial["identity"]["account_id"]
+    );
+
+    // Another uncached User C must also open without waiting on User B.
+    let user_c_during = tokio::time::timeout(
+        Duration::from_secs(2),
+        state_for(router.clone(), "user_c_uncached"),
+    )
+    .await
+    .expect("other uncached user blocked during User B's cold open");
+    assert_ne!(
+        user_c_during["identity"]["account_id"],
+        user_a_initial["identity"]["account_id"]
+    );
+
+    // Release User B and verify both concurrent User B requests succeed via one open.
+    release_tx.send(()).unwrap();
+    let (first_b, second_b) = tokio::time::timeout(Duration::from_secs(5), async {
+        (user_b_first.await.unwrap(), user_b_second.await.unwrap())
+    })
+    .await
+    .expect("User B requests did not finish after release");
+    assert_eq!(
+        first_b["identity"]["account_id"],
+        second_b["identity"]["account_id"]
+    );
+    assert_eq!(
+        user_b_opens.load(Ordering::SeqCst),
+        1,
+        "concurrent cold opens for the same user must coalesce onto a single open"
+    );
+
+    let final_health = router
+        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let final_health_body: Value =
+        serde_json::from_slice(&final_health.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(final_health_body["cached_devices"], 3);
 }
