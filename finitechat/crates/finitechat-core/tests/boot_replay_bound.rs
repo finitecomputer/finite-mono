@@ -22,10 +22,14 @@ use finitechat_hermes::{
     HERMES_MESSAGE_PAYLOAD_TYPE_V1, HermesMessagePayloadV1, HermesMessageStatusV1,
 };
 use finitechat_mls::NostrSecretKey;
-use finitechat_proto::{DecryptedApplicationEventV1, DeviceRef, DurableAppEventKind};
+use finitechat_proto::{
+    ChatReceiptStateV1, ChatReceiptV1, DecryptedApplicationEventV1, DeviceRef, DurableAppEventKind,
+};
 
-/// Size class from the 2026-08-18 incident: ~15k messages in one room.
+/// Size class from the 2026-08-18 / 2026-12-08 incidents: ~15k messages plus
+/// interleaved delivery/read receipts in one room.
 const MESSAGES: usize = 15_000;
+const RECEIPTS: usize = 7_500;
 const ROOM_ID: &str = "boot-replay-bench-room";
 const DEVICE_ID: &str = "bench-device";
 
@@ -69,6 +73,21 @@ fn chat_event_plaintext(seq: usize) -> Vec<u8> {
     serde_json::to_vec(&event).expect("application event serializes")
 }
 
+fn receipt_event_plaintext(target_seq: usize, state: ChatReceiptStateV1) -> Vec<u8> {
+    let receipt = ChatReceiptV1 {
+        target_message_id: format!("bench-message-{target_seq:06}"),
+        target_seq: target_seq as u64,
+        state,
+    };
+    let event = DecryptedApplicationEventV1 {
+        kind: DurableAppEventKind::ChatReceipt,
+        conversation_id: None,
+        segment_id: None,
+        payload: serde_json::to_vec(&receipt).expect("receipt payload serializes"),
+    };
+    serde_json::to_vec(&event).expect("receipt event serializes")
+}
+
 /// Seed a store whose boot replay cost mirrors a large hosted-agent room:
 /// one room, `MESSAGES` chat messages saved as both message rows and event
 /// rows, half sent by the owner and half by a peer, in room-seq order.
@@ -93,7 +112,7 @@ fn seed_store(data_dir: &std::path::Path, owner: &DeviceRef) {
 
     let peer = peer_sender();
     let mut messages = Vec::with_capacity(MESSAGES);
-    let mut events = Vec::with_capacity(MESSAGES);
+    let mut events = Vec::with_capacity(MESSAGES + RECEIPTS);
     for seq in 1..=MESSAGES {
         let sender = if seq % 2 == 0 {
             peer.clone()
@@ -118,6 +137,23 @@ fn seed_store(data_dir: &std::path::Path, owner: &DeviceRef) {
             sender,
             plaintext,
             timestamp_unix_seconds,
+        });
+    }
+    for i in 1..=RECEIPTS {
+        let target_seq = i * 2 - 1;
+        let receipt_seq = (MESSAGES + i) as u64;
+        let state = if i % 2 == 0 {
+            ChatReceiptStateV1::Read
+        } else {
+            ChatReceiptStateV1::Delivered
+        };
+        events.push(StoredAppEvent {
+            room_id: ROOM_ID.to_owned(),
+            seq: receipt_seq,
+            message_id: format!("bench-receipt-{i:06}"),
+            sender: peer.clone(),
+            plaintext: receipt_event_plaintext(target_seq, state),
+            timestamp_unix_seconds: 1_800_000_000 + receipt_seq,
         });
     }
     store
@@ -151,10 +187,12 @@ fn boot_replay_bounded_for_large_room_history() {
     let state = runtime.state().expect("booted state is readable");
     assert_eq!(state.identity.account_id, account_id);
 
-    println!("boot replay of {MESSAGES} messages took {elapsed:?} (budget {OPEN_BUDGET:?})");
+    println!(
+        "boot replay of {MESSAGES} messages + {RECEIPTS} receipts took {elapsed:?} (budget {OPEN_BUDGET:?})"
+    );
     assert!(
         elapsed < OPEN_BUDGET,
-        "FiniteChatRuntime::open took {elapsed:?} for a {MESSAGES}-message room; \
-         boot replay has regressed past the {OPEN_BUDGET:?} budget (#596)"
+        "FiniteChatRuntime::open took {elapsed:?} for a {MESSAGES}-message / {RECEIPTS}-receipt room; \
+         boot replay has regressed past the {OPEN_BUDGET:?} budget (#596, FIN-1177)"
     );
 }

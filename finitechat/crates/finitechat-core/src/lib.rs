@@ -2838,17 +2838,23 @@ impl AppRuntimeState {
             })
             .cloned()
             .collect::<BTreeSet<_>>();
-        let stored_messages = core
+        let mut stored_messages = core
             .store
             .load_app_messages(&owner, MAX_APP_MESSAGES_U32)
             .map_err(store_error)?
             .into_iter()
             .filter(|message| !provisional_room_ids.contains(&message.room_id))
             .collect::<Vec<_>>();
+        stored_messages.sort_by(|left, right| {
+            left.seq
+                .cmp(&right.seq)
+                .then_with(|| left.message_id.cmp(&right.message_id))
+        });
         let all_stored_events = core
             .store
             .load_app_events(&owner, MAX_APP_MESSAGES_U32)
             .map_err(store_error)?;
+        let stored_events_truncated = all_stored_events.len() >= MAX_APP_MESSAGES_U32 as usize;
         // Additive migration for control events saved by builds from before
         // target staging existed. Current runtime sync already stages each
         // chunk in the same SQLite transaction that advances the room cursor.
@@ -2874,10 +2880,15 @@ impl AppRuntimeState {
             .into_iter()
             .filter(StoredPendingDeviceLinkBootstrap::is_complete)
             .collect::<Vec<_>>();
-        let stored_events = all_stored_events
+        let mut stored_events = all_stored_events
             .into_iter()
             .filter(|event| !provisional_room_ids.contains(&event.room_id))
             .collect::<Vec<_>>();
+        stored_events.sort_by(|left, right| {
+            left.seq
+                .cmp(&right.seq)
+                .then_with(|| left.message_id.cmp(&right.message_id))
+        });
         let mut chat_projection =
             ChatProjectionState::from_stored(stored_messages, stored_events, &owner);
         chat_projection.restore_chat_archives(&stored_app_state.chat_archives);
@@ -2979,8 +2990,10 @@ impl AppRuntimeState {
             profile_chat_bootstrap_preparations: BTreeMap::new(),
             selection_is_explicit_or_bootstrapped,
         };
-        for room_id in &authoritative_room_ids {
-            state.replay_room_history_into_projection(room_id)?;
+        if stored_events_truncated {
+            for room_id in &authoritative_room_ids {
+                state.replay_room_history_into_projection(room_id)?;
+            }
         }
         state.sync_chat_projection();
         if let Some(room_id) = state.app.selected_room_id.clone() {
@@ -7232,6 +7245,7 @@ impl AppRuntimeState {
         let mut after_seq = 0_u64;
         let mut after_message_id = String::new();
         let mut archive_state_changed = false;
+        let mut dirty_receipt_rooms = BTreeSet::new();
         loop {
             let page = self
                 .core
@@ -7253,14 +7267,21 @@ impl AppRuntimeState {
                 after_seq = event.seq;
                 after_message_id.clone_from(&event.message_id);
                 if !is_device_link_control_event(&event.plaintext) {
-                    archive_state_changed |= self
-                        .chat_projection
-                        .apply_parsed_event(ParsedAppEvent::decode(event), &owner);
+                    archive_state_changed |=
+                        self.chat_projection.apply_parsed_event_deferred_receipts(
+                            ParsedAppEvent::decode(event),
+                            &owner,
+                            &mut dirty_receipt_rooms,
+                        );
                 }
             }
             if page_len < DEVICE_LINK_BOOTSTRAP_STORE_PAGE_SIZE as usize {
                 break;
             }
+        }
+        for dirty_room_id in dirty_receipt_rooms {
+            self.chat_projection
+                .refresh_receipts_for_room(&dirty_room_id);
         }
         if archive_state_changed {
             self.persist_app_state()?;
@@ -11267,8 +11288,16 @@ impl ChatProjectionState {
                 projection.set_message_attachment_blobs(key, attachment_blobs);
             }
         }
+        let mut dirty_receipt_rooms = BTreeSet::new();
         for event in stored_events {
-            let _ = projection.apply_parsed_event(ParsedAppEvent::decode(event), owner);
+            let _ = projection.apply_parsed_event_deferred_receipts(
+                ParsedAppEvent::decode(event),
+                owner,
+                &mut dirty_receipt_rooms,
+            );
+        }
+        for room_id in dirty_receipt_rooms {
+            projection.refresh_receipts_for_room(&room_id);
         }
         projection.trim_to_limit();
         projection
@@ -11295,6 +11324,28 @@ impl ChatProjectionState {
     /// entry point for events, and it takes the pre-decoded
     /// [`ParsedAppEvent`] — nothing below this boundary parses plaintext.
     fn apply_parsed_event(&mut self, parsed: ParsedAppEvent, owner: &DeviceRef) -> bool {
+        self.apply_parsed_event_inner(parsed, owner, None)
+    }
+
+    /// Bulk-replay variant of [`Self::apply_parsed_event`] that records rooms
+    /// whose receipt watermarks advanced so the caller can run one `O(messages)`
+    /// [`Self::refresh_receipts_for_room`] pass after replay instead of
+    /// `O(messages × receipts)`.
+    fn apply_parsed_event_deferred_receipts(
+        &mut self,
+        parsed: ParsedAppEvent,
+        owner: &DeviceRef,
+        dirty_receipt_rooms: &mut BTreeSet<String>,
+    ) -> bool {
+        self.apply_parsed_event_inner(parsed, owner, Some(dirty_receipt_rooms))
+    }
+
+    fn apply_parsed_event_inner(
+        &mut self,
+        parsed: ParsedAppEvent,
+        owner: &DeviceRef,
+        dirty_receipt_rooms: Option<&mut BTreeSet<String>>,
+    ) -> bool {
         let ParsedAppEvent {
             event,
             decoded,
@@ -11334,7 +11385,14 @@ impl ChatProjectionState {
                 false
             }
             DecodedAppEvent::ChatReceipt(receipt) => {
-                self.apply_receipt(&event.room_id, &event.sender, receipt);
+                if self.apply_receipt(&event.room_id, &event.sender, receipt) {
+                    match dirty_receipt_rooms {
+                        Some(dirty) => {
+                            dirty.insert(event.room_id);
+                        }
+                        None => self.refresh_receipts_for_room(&event.room_id),
+                    }
+                }
                 false
             }
             DecodedAppEvent::PollVote(vote) => {
@@ -11879,25 +11937,24 @@ impl ChatProjectionState {
         self.refresh_reactions_for_message(&key, owner);
     }
 
-    fn apply_receipt(&mut self, room_id: &str, sender: &DeviceRef, receipt: ChatReceiptV1) {
+    fn apply_receipt(&mut self, room_id: &str, sender: &DeviceRef, receipt: ChatReceiptV1) -> bool {
         let target_key = (room_id.to_owned(), receipt.target_message_id);
         let Some(target) = self.messages.get(&target_key) else {
-            return;
+            return false;
         };
         if target.seq != receipt.target_seq {
-            return;
+            return false;
         }
 
         let receipt_key = (room_id.to_owned(), device_label(sender));
         match receipt.state {
             ChatReceiptStateV1::Delivered => {
-                upsert_receipt_marker(&mut self.delivered_through, receipt_key, receipt.target_seq);
+                upsert_receipt_marker(&mut self.delivered_through, receipt_key, receipt.target_seq)
             }
             ChatReceiptStateV1::Read | ChatReceiptStateV1::Seen => {
-                upsert_receipt_marker(&mut self.read_through, receipt_key, receipt.target_seq);
+                upsert_receipt_marker(&mut self.read_through, receipt_key, receipt.target_seq)
             }
         }
-        self.refresh_receipts_for_room(room_id);
     }
 
     fn apply_poll_vote(
@@ -12018,19 +12075,17 @@ impl ChatProjectionState {
     }
 
     fn refresh_receipts_for_room(&mut self, room_id: &str) {
-        let keys = self
+        let delivered_through = &self.delivered_through;
+        let read_through = &self.read_through;
+        for ((message_room_id, _), message) in self
             .messages
-            .keys()
-            .filter(|(message_room_id, _)| message_room_id == room_id)
-            .cloned()
-            .collect::<Vec<_>>();
-        for key in keys {
-            let summary = self.messages.get(&key).and_then(|message| {
-                receipt_summary_for_message(message, &self.delivered_through, &self.read_through)
-            });
-            if let Some(message) = self.messages.get_mut(&key) {
-                message.read_receipt = summary;
+            .range_mut((room_id.to_owned(), String::new())..)
+        {
+            if message_room_id != room_id {
+                break;
             }
+            message.read_receipt =
+                receipt_summary_for_message(message, delivered_through, read_through);
         }
     }
 
@@ -12073,10 +12128,20 @@ fn upsert_receipt_marker(
     markers: &mut BTreeMap<(String, String), u64>,
     key: (String, String),
     target_seq: u64,
-) {
-    let entry = markers.entry(key).or_default();
-    if target_seq > *entry {
-        *entry = target_seq;
+) -> bool {
+    match markers.entry(key) {
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            entry.insert(target_seq);
+            true
+        }
+        std::collections::btree_map::Entry::Occupied(mut entry) => {
+            if target_seq > *entry.get() {
+                *entry.get_mut() = target_seq;
+                true
+            } else {
+                false
+            }
+        }
     }
 }
 
@@ -23859,5 +23924,165 @@ mod tests {
         // restores the room to the watch (immediate hints again).
         victim.note_room_sync_recovered(&fixture.poison_room_id);
         assert!(watched_rooms(&victim).contains(&fixture.poison_room_id));
+    }
+
+    #[test]
+    fn chat_projection_from_stored_batches_large_receipt_history_linearly() {
+        let owner = DeviceRef {
+            account_id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                .to_owned(),
+            device_id: "hosted-web".to_owned(),
+        };
+        let peer = DeviceRef {
+            account_id: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+                .to_owned(),
+            device_id: "agent".to_owned(),
+        };
+        let message_plaintext = encode_application_event(
+            DurableAppEventKind::ChatMessage,
+            None,
+            &encode_text_message_payload("ping", None).unwrap(),
+        )
+        .unwrap();
+
+        let total_messages = 30_000_u64;
+        let mut stored_messages = Vec::with_capacity((total_messages + 1) as usize);
+        for seq in 1..=total_messages {
+            stored_messages.push(StoredAppMessage {
+                room_id: "room-main".to_owned(),
+                seq,
+                message_id: format!("msg-{seq}"),
+                sender: owner.clone(),
+                plaintext: message_plaintext.clone(),
+                timestamp_unix_seconds: NOW + seq,
+            });
+        }
+        stored_messages.push(StoredAppMessage {
+            room_id: "room-other".to_owned(),
+            seq: 1,
+            message_id: "other-1".to_owned(),
+            sender: owner.clone(),
+            plaintext: message_plaintext,
+            timestamp_unix_seconds: NOW + 1,
+        });
+
+        let encode_receipt = |target_seq: u64, state: ChatReceiptStateV1| {
+            let payload = serde_json::to_vec(&ChatReceiptV1 {
+                target_message_id: format!("msg-{target_seq}"),
+                target_seq,
+                state,
+            })
+            .unwrap();
+            encode_application_event(DurableAppEventKind::ChatReceipt, None, &payload).unwrap()
+        };
+
+        let mut stored_events = Vec::with_capacity(15_002);
+        for i in 1..=12_500_u64 {
+            let target_seq = i * 2; // advances Read watermark up to 25,000
+            stored_events.push(StoredAppEvent {
+                room_id: "room-main".to_owned(),
+                seq: total_messages + i,
+                message_id: format!("rcpt-read-{i}"),
+                sender: peer.clone(),
+                plaintext: encode_receipt(target_seq, ChatReceiptStateV1::Read),
+                timestamp_unix_seconds: NOW + total_messages + i,
+            });
+        }
+        for i in 1..=2_500_u64 {
+            let target_seq = 24_000 + i * 2; // advances Delivered watermark up to 29,000
+            stored_events.push(StoredAppEvent {
+                room_id: "room-main".to_owned(),
+                seq: total_messages + 12_500 + i,
+                message_id: format!("rcpt-delivered-{i}"),
+                sender: peer.clone(),
+                plaintext: encode_receipt(target_seq, ChatReceiptStateV1::Delivered),
+                timestamp_unix_seconds: NOW + total_messages + 12_500 + i,
+            });
+        }
+        // Stale out-of-order receipt below existing watermarks must not regress them.
+        stored_events.push(StoredAppEvent {
+            room_id: "room-main".to_owned(),
+            seq: total_messages + 15_001,
+            message_id: "rcpt-stale".to_owned(),
+            sender: peer.clone(),
+            plaintext: encode_receipt(100, ChatReceiptStateV1::Read),
+            timestamp_unix_seconds: NOW + total_messages + 15_001,
+        });
+
+        let started = Instant::now();
+        let mut projection =
+            ChatProjectionState::from_stored(stored_messages, stored_events, &owner);
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(15),
+            "30k messages + 15k receipts replay took {elapsed:?}; receipt refresh must stay linear"
+        );
+
+        let expect_receipt = |projection: &ChatProjectionState,
+                              room_id: &str,
+                              message_id: &str,
+                              expected: Option<(u32, u32, &str)>| {
+            let actual = projection
+                .message(room_id, message_id)
+                .unwrap()
+                .read_receipt
+                .as_ref()
+                .map(|r| (r.delivered_count, r.read_count, r.display_text.as_str()));
+            assert_eq!(actual, expected, "{room_id}/{message_id}");
+        };
+
+        expect_receipt(&projection, "room-main", "msg-1", Some((1, 1, "Read by 1")));
+        expect_receipt(
+            &projection,
+            "room-main",
+            "msg-25000",
+            Some((1, 1, "Read by 1")),
+        );
+        expect_receipt(
+            &projection,
+            "room-main",
+            "msg-25001",
+            Some((1, 0, "Delivered to 1")),
+        );
+        expect_receipt(
+            &projection,
+            "room-main",
+            "msg-29000",
+            Some((1, 0, "Delivered to 1")),
+        );
+        expect_receipt(&projection, "room-main", "msg-29001", None);
+        expect_receipt(&projection, "room-main", "msg-30000", None);
+        expect_receipt(&projection, "room-other", "other-1", None);
+
+        // Live stale receipt is a no-op; live advancing receipt updates affected messages.
+        let stale_live = StoredAppEvent {
+            room_id: "room-main".to_owned(),
+            seq: total_messages + 15_002,
+            message_id: "rcpt-live-stale".to_owned(),
+            sender: peer.clone(),
+            plaintext: encode_receipt(10_000, ChatReceiptStateV1::Read),
+            timestamp_unix_seconds: NOW + total_messages + 15_002,
+        };
+        let _ = projection.apply_parsed_event(ParsedAppEvent::decode(stale_live), &owner);
+        expect_receipt(&projection, "room-main", "msg-29500", None);
+
+        let live_advance = StoredAppEvent {
+            room_id: "room-main".to_owned(),
+            seq: total_messages + 15_003,
+            message_id: "rcpt-live-advance".to_owned(),
+            sender: peer,
+            plaintext: encode_receipt(29_500, ChatReceiptStateV1::Read),
+            timestamp_unix_seconds: NOW + total_messages + 15_003,
+        };
+        let _ = projection.apply_parsed_event(ParsedAppEvent::decode(live_advance), &owner);
+        expect_receipt(
+            &projection,
+            "room-main",
+            "msg-29500",
+            Some((1, 1, "Read by 1")),
+        );
+        expect_receipt(&projection, "room-main", "msg-29501", None);
+        expect_receipt(&projection, "room-other", "other-1", None);
     }
 }
