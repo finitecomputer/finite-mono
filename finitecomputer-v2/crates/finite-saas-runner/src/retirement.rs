@@ -6,7 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Borrow;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 #[cfg(unix)]
@@ -110,7 +111,8 @@ pub fn source_manifest(data_root: &Path) -> RecoveryZipResult<Vec<RecoveryManife
     }
 
     let mut entries = Vec::new();
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
+    let mut symlinks: HashSet<String> = HashSet::new();
     for item in WalkDir::new(data_root).follow_links(false).min_depth(1) {
         let item = item?;
         let relative = item
@@ -121,7 +123,7 @@ pub fn source_manifest(data_root: &Path) -> RecoveryZipResult<Vec<RecoveryManife
         if !seen.insert(path.clone()) {
             return Err(invalid(format!("duplicate source path {path}")));
         }
-        reject_path_below_symlink(&path, &entries)?;
+        reject_path_below_symlink(&path, &symlinks)?;
 
         let metadata = fs::symlink_metadata(item.path())?;
         #[cfg(unix)]
@@ -155,6 +157,7 @@ pub fn source_manifest(data_root: &Path) -> RecoveryZipResult<Vec<RecoveryManife
                 .ok_or_else(|| invalid("non-UTF-8 symlink target"))?
                 .to_string();
             validate_symlink_target(relative, &target)?;
+            symlinks.insert(path.clone());
             RecoveryManifestEntry {
                 path,
                 kind: RecoveryEntryKind::Symlink,
@@ -170,6 +173,11 @@ pub fn source_manifest(data_root: &Path) -> RecoveryZipResult<Vec<RecoveryManife
             )));
         };
         entries.push(entry);
+    }
+    if !symlinks.is_empty() {
+        for entry in &entries {
+            reject_path_below_symlink(&entry.path, &symlinks)?;
+        }
     }
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
@@ -477,19 +485,18 @@ fn validate_manifest(
         return Err(invalid("recovery manifest identity mismatch"));
     }
 
-    let mut seen = BTreeSet::new();
-    let mut by_path = BTreeMap::new();
+    let mut seen = HashSet::with_capacity(manifest.entries.len());
+    let mut symlinks = HashSet::new();
     let mut file_count = 0_u64;
     let mut total_file_bytes = 0_u64;
     for entry in &manifest.entries {
         let normalized = normalized_relative_path(Path::new(&entry.path))?;
-        if normalized != entry.path || !seen.insert(entry.path.clone()) {
+        if normalized != entry.path || !seen.insert(entry.path.as_str()) {
             return Err(invalid(format!(
                 "invalid or duplicate manifest path {}",
                 entry.path
             )));
         }
-        reject_path_below_symlink(&entry.path, &manifest.entries)?;
         if entry.mode > 0o7777 {
             return Err(invalid(format!("invalid mode for {}", entry.path)));
         }
@@ -525,9 +532,14 @@ fn validate_manifest(
                     )));
                 }
                 validate_symlink_target(Path::new(&entry.path), target)?;
+                symlinks.insert(entry.path.as_str());
             }
         }
-        by_path.insert(entry.path.as_str(), entry.kind.clone());
+    }
+    if !symlinks.is_empty() {
+        for entry in &manifest.entries {
+            reject_path_below_symlink(&entry.path, &symlinks)?;
+        }
     }
     if file_count != manifest.file_count || total_file_bytes != manifest.total_file_bytes {
         return Err(invalid("manifest totals do not match entries"));
@@ -660,22 +672,19 @@ fn validate_symlink_target(link_path: &Path, target: &str) -> RecoveryZipResult<
     Ok(())
 }
 
-fn reject_path_below_symlink(
-    path: &str,
-    entries: &[RecoveryManifestEntry],
-) -> RecoveryZipResult<()> {
-    let mut parent = Path::new(path).parent();
-    while let Some(value) = parent {
-        if !value.as_os_str().is_empty() {
-            let normalized = normalized_relative_path(value)?;
-            if entries
-                .iter()
-                .any(|entry| entry.path == normalized && entry.kind == RecoveryEntryKind::Symlink)
-            {
-                return Err(invalid(format!("path {path} is nested below a symlink")));
-            }
+fn reject_path_below_symlink<S>(path: &str, symlinks: &HashSet<S>) -> RecoveryZipResult<()>
+where
+    S: Borrow<str> + Eq + std::hash::Hash,
+{
+    if symlinks.is_empty() {
+        return Ok(());
+    }
+    let mut current = path;
+    while let Some((parent, _)) = current.rsplit_once('/') {
+        if symlinks.contains(parent) {
+            return Err(invalid(format!("path {path} is nested below a symlink")));
         }
-        parent = value.parent();
+        current = parent;
     }
     Ok(())
 }
@@ -1311,5 +1320,98 @@ mod tests {
         let mut text = String::new();
         after.read_to_string(&mut text).unwrap();
         assert_eq!(text, "after the 4 GiB file");
+    }
+
+    #[test]
+    fn validate_manifest_scales_to_large_trees_and_rejects_nested_symlink_paths() {
+        let ctx = context();
+        let sha = hash_bytes(b"ok");
+        let mut entries = Vec::with_capacity(20_005);
+        entries.push(RecoveryManifestEntry {
+            path: "workspace".to_string(),
+            kind: RecoveryEntryKind::Directory,
+            mode: 0o755,
+            size: 0,
+            sha256: None,
+            symlink_target: None,
+        });
+        entries.push(RecoveryManifestEntry {
+            path: "workspace/a".to_string(),
+            kind: RecoveryEntryKind::Directory,
+            mode: 0o755,
+            size: 0,
+            sha256: None,
+            symlink_target: None,
+        });
+        entries.push(RecoveryManifestEntry {
+            path: "workspace/a/b".to_string(),
+            kind: RecoveryEntryKind::Directory,
+            mode: 0o755,
+            size: 0,
+            sha256: None,
+            symlink_target: None,
+        });
+        for i in 0..20_000_u64 {
+            entries.push(RecoveryManifestEntry {
+                path: format!("workspace/a/b/file-{i:06}.txt"),
+                kind: RecoveryEntryKind::File,
+                mode: 0o644,
+                size: 2,
+                sha256: Some(sha.clone()),
+                symlink_target: None,
+            });
+        }
+        entries.push(RecoveryManifestEntry {
+            path: "workspace/link".to_string(),
+            kind: RecoveryEntryKind::Symlink,
+            mode: 0o777,
+            size: 1,
+            sha256: None,
+            symlink_target: Some("a".to_string()),
+        });
+
+        let mut manifest = RecoveryManifest {
+            schema: RECOVERY_ZIP_SCHEMA.to_string(),
+            request_id: ctx.request_id.clone(),
+            project_id: ctx.project_id.clone(),
+            agent_runtime_id: ctx.agent_runtime_id.clone(),
+            durable_state_id: ctx.durable_state_id.clone(),
+            runtime_artifact_id: ctx.runtime_artifact_id.clone(),
+            runtime_image_digest: ctx.runtime_image_digest.clone(),
+            agent_principal: ctx.agent_principal.clone(),
+            created_at: "2026-12-08T00:00:00Z".to_string(),
+            file_count: 20_000,
+            total_file_bytes: 40_000,
+            entries,
+        };
+
+        let start = std::time::Instant::now();
+        validate_manifest(&manifest, Some(&ctx)).unwrap();
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "validate_manifest took {:?} for 20,004 entries",
+            start.elapsed()
+        );
+
+        // A path nested below a symlink must still be rejected even when
+        // inserted before the symlink entry in the manifest.
+        manifest.entries.insert(
+            0,
+            RecoveryManifestEntry {
+                path: "workspace/link/nested.txt".to_string(),
+                kind: RecoveryEntryKind::File,
+                mode: 0o644,
+                size: 2,
+                sha256: Some(sha),
+                symlink_target: None,
+            },
+        );
+        manifest.file_count += 1;
+        manifest.total_file_bytes += 2;
+        let err = validate_manifest(&manifest, Some(&ctx)).unwrap_err();
+        assert!(
+            err.to_string().contains("nested below a symlink"),
+            "unexpected error: {err}"
+        );
     }
 }
