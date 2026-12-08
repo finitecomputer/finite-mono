@@ -143,17 +143,17 @@
     "lat2-app-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1794948388,
-        "narHash": "sha256-lclJNSkkGTFVLrWmO4Fk5DRbwuAqhPzNFK47SuEjvig=",
+        "lastModified": 1796761522,
+        "narHash": "sha256-4n7VQhym/jwGu5uYZNRmNM56IiTfhjaAO9gxInG39X0=",
         "owner": "finitecomputer",
         "repo": "finite-mono",
-        "rev": "4c9d2179e385bd9b6dbb415e67ca09749e6c2ce4",
+        "rev": "533007a496943a990e8e32ed4da1654be2c3d454",
         "type": "github"
       },
       "original": {
         "owner": "finitecomputer",
         "repo": "finite-mono",
-        "rev": "4c9d2179e385bd9b6dbb415e67ca09749e6c2ce4",
+        "rev": "533007a496943a990e8e32ed4da1654be2c3d454",
         "type": "github"
       }
     },
